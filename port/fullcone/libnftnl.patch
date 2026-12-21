@@ -3,6 +3,8 @@ From: Syrone Wong <wong.syrone@gmail.com>
 Date: Fri, 8 Apr 2022 23:52:11 +0800
 Subject: [PATCH] libnftnl: add fullcone expression support
 
+Use the four-argument expr_ops.set callback from libnftnl 1.3.1.
+
 Signed-off-by: Syrone Wong <wong.syrone@gmail.com>
 ---
  include/libnftnl/expr.h             |   6 +
@@ -97,7 +99,7 @@ Signed-off-by: Syrone Wong <wong.syrone@gmail.com>
 +
 +static int
 +nftnl_expr_fullcone_set(struct nftnl_expr *e, uint16_t type,
-+		       const void *data, uint32_t data_len, uint32_t byteorder)
++		       const void *data, uint32_t data_len)
 +{
 +	struct nftnl_expr_fullcone *fullcone = nftnl_expr_data(e);
 +
