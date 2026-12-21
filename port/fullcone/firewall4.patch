@@ -1,0 +1,81 @@
+Subject: [PATCH] firewall4: allow IPv4 fullcone on an explicit masquerading zone
+
+Adapt the ImmortalWrt Full Cone integration to firewall4 b6e51575.
+Preserve restricted masquerading and keep IPv6 and flow offload settings.
+
+diff --git a/root/usr/share/firewall4/templates/ruleset.uc b/root/usr/share/firewall4/templates/ruleset.uc
+index 2bec4d9..3499e13 100644
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -327,6 +327,9 @@ table inet fw4 {
+ {%   for (let redirect in fw4.redirects(`dstnat_${zone.name}`)): %}
+ 		{%+ include("redirect.uc", { fw4, zone, redirect }) %}
+ {%   endfor %}
++{%   if (zone.fullcone): %}
++		meta nfproto ipv4 fullcone comment "!fw4: Apply {{ zone.name }} Full Cone DNAT"
++{%   endif %}
+ {%   fw4.includes('chain-append', `dstnat_${zone.name}`) %}
+ 	}
+ 
+@@ -337,7 +340,9 @@ table inet fw4 {
+ {%   for (let redirect in fw4.redirects(`srcnat_${zone.name}`)): %}
+ 		{%+ include("redirect.uc", { fw4, zone, redirect }) %}
+ {%   endfor %}
+-{%   if (zone.masq): %}
++{%   if (zone.fullcone): %}
++		meta nfproto ipv4 fullcone comment "!fw4: Apply {{ zone.name }} Full Cone SNAT"
++{%   elif (zone.masq): %}
+ {%    for (let saddrs in zone.masq4_src_subnets): %}
+ {%     for (let daddrs in zone.masq4_dest_subnets): %}
+ 		{%+ include("zone-masq.uc", { fw4, zone, family: 4, saddrs, daddrs }) %}
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index 690deb0..b3383c3 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -474,6 +474,17 @@ function nft_json_command(...args) {
+ 	return info || [];
+ }
+ 
++function nft_try_fullcone() {
++	return system("/usr/sbin/nft -c '" +
++		"add table inet fw4-fullcone-test; " +
++		"add chain inet fw4-fullcone-test dstnat { " +
++			"type nat hook prerouting priority dstnat; " +
++			"meta nfproto ipv4 fullcone; }; " +
++		"add chain inet fw4-fullcone-test srcnat { " +
++			"type nat hook postrouting priority srcnat; " +
++			"meta nfproto ipv4 fullcone; };' 2>/dev/null") == 0;
++}
++
+ function nft_try_hw_offload(devices) {
+ 	let nft_test = `
+ 		add table inet fw4-hw-offload-test;
+@@ -1999,6 +2010,7 @@ return {
+ 			forward: [ "policy", this.state.defaults ? this.state.defaults.forward : "drop" ],
+ 
+ 			masq: [ "bool" ],
++			fullcone: [ "bool" ],
+ 			masq_allow_invalid: [ "bool" ],
+ 			masq_src: [ "network", null, PARSE_LIST ],
+ 			masq_dest: [ "network", null, PARSE_LIST ],
+@@ -2205,6 +2217,20 @@ return {
+ 		zone.related_subnets = related_subnets;
+ 		zone.related_physdevs = related_physdevs;
+ 
++		if (zone.fullcone) {
++			if (!zone.masq || zone.family === 6 || length(zone.masq_src) || length(zone.masq_dest)) {
++				this.warn_section(data, "requires unrestricted IPv4 masquerading to use fullcone");
++				zone.fullcone = false;
++			}
++			else if (!nft_try_fullcone()) {
++				this.warn_section(data, "fullcone is unavailable, retaining masquerading");
++				zone.fullcone = false;
++			}
++		}
++
++		if (zone.fullcone)
++			zone.dflags.dnat = true;
++
+ 		if (zone.masq || zone.masq6)
+ 			zone.dflags.snat = true;
+ 
