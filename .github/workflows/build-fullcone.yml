@@ -115,7 +115,9 @@ jobs:
             test "${#matches[@]}" = 1
             cp "${matches[0]}" "$out/apks/"
           done
-          cp "$target"/*-tianyi_tyfza1.manifest "$out/image.manifest"
+          manifests=("$target"/*.manifest)
+          test "${#manifests[@]}" = 1
+          cp "${manifests[0]}" "$out/image.manifest"
           for package in kmod-nft-fullcone firewall4 nftables-json libnftnl11 kmod-nf-conntrack-netlink; do
             grep -q "^$package - " "$out/image.manifest"
           done

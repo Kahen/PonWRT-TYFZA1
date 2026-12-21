@@ -243,3 +243,18 @@ index d0993dd..99bba49 100644
  		[NFT_NAT_REDIR]	= "redirect",
  	};
  
+diff --git a/src/optimize.c b/src/optimize.c
+index 17084a8..2321dbb 100644
+--- a/src/optimize.c
++++ b/src/optimize.c
+@@ -418,6 +418,10 @@ static int rule_collect_stmts(struct optimize_ctx *ctx, struct rule *rule)
+ 	struct stmt *stmt, *clone;
+ 
+ 	list_for_each_entry(stmt, &rule->stmts, list) {
++		/* Fullcone is a stateful expression with no NAT map equivalent. */
++		if (stmt->type == STMT_NAT && stmt->nat.type == NFT_NAT_FULLCONE)
++			return -1;
++
+ 		if (stmt_type_find(ctx, stmt))
+ 			continue;
+ 
