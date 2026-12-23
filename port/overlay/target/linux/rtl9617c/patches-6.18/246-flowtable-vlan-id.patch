@@ -1,0 +1,33 @@
+From: Shuangfeng He <huangya90@gmail.com>
+Subject: [PATCH] netfilter: flowtable: use the vlan id, not the full tci, in the tuple key
+
+Backport of Linux stable fef55e63c5a8d7945bfc59f5d5660c08428e0594
+(upstream c203ecf905745d979de5df28fa657121f2e9342d).
+
+The VLAN forwarding path supplies a 12-bit VID. Match it on ingress
+even when PCP or DEI is set, for both metadata and in-band tags.
+Keep the full PPPoE session ID and leave the packet unchanged.
+
+Fixes: 4cd91f7c290f ("netfilter: flowtable: add vlan support")
+Signed-off-by: Shuangfeng He <huangya90@gmail.com>
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -150,14 +150,14 @@ static void nf_flow_tuple_encap(struct sk_buff *skb,
+ 	int i = 0;
+ 
+ 	if (skb_vlan_tag_present(skb)) {
+-		tuple->encap[i].id = skb_vlan_tag_get(skb);
++		tuple->encap[i].id = skb_vlan_tag_get_id(skb);
+ 		tuple->encap[i].proto = skb->vlan_proto;
+ 		i++;
+ 	}
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
+ 		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		tuple->encap[i].id = ntohs(veth->h_vlan_TCI);
++		tuple->encap[i].id = ntohs(veth->h_vlan_TCI) & VLAN_VID_MASK;
+ 		tuple->encap[i].proto = skb->protocol;
+ 		break;
+ 	case htons(ETH_P_PPP_SES):
