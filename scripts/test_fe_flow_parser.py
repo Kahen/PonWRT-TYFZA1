@@ -288,7 +288,16 @@ int main(void)
      }
      vlan_cases++;
     }
- for(unsigned int direction=0;direction<2;direction++)
+ /* Case 0 keeps the untagged LAN / VID 100 baseline. Cases 1..4 follow
+  * the enclosure labels on the 2.5G board, with VID 20 on the LAN. */
+ const unsigned int jack_ni[]={0,4,2,1,0};
+ unsigned int pppoe_cases=0;
+ for(unsigned int jack=0;jack<=4;jack++) {
+  unsigned int ni=jack_ni[jack],wan_vid=jack?41:100,server=jack?65499:443;
+  if(jack)assert(rtl_lan_number(ni)==jack);
+  lp.source=lp.destination=ni;
+  lan.ifindex=jack?10+jack:2;
+  for(unsigned int direction=0;direction<2;direction++)
   for(unsigned int ipv6=0;ipv6<2;ipv6++)
    for(unsigned int sid=1;sid<=0xabcd;sid+=0xabcc) {
     struct flow_offload flow={};
@@ -296,21 +305,28 @@ int main(void)
     flow.tuplehash[1].tuple.mtu=1500;
     for(unsigned int dir=0;dir<2;dir++) {
      struct flow_offload_tuple *t=&flow.tuplehash[dir].tuple;
-     t->iifidx=dir?4:2;t->l3proto=ipv6?AF_INET6:AF_INET;t->l4proto=IPPROTO_TCP;
+     t->iifidx=dir?pon.ifindex:lan.ifindex;t->l3proto=ipv6?AF_INET6:AF_INET;t->l4proto=IPPROTO_TCP;
      t->src_v4.s_addr=htonl(dir?0x74e46f76:0x0a172a01);
      t->dst_v4.s_addr=htonl(dir?0xc0a8471c:0x74e46f76);
-     t->src_port=htons(dir?443:53123);t->dst_port=htons(dir?12341:443);
+     t->src_port=htons(dir?server:53123);t->dst_port=htons(dir?12341:server);
      for(unsigned int word=0;word<4;word++) {
       t->src_v6.s6_addr32[word]=htonl(0x20010db8+word+(dir?10:0));
       t->dst_v6.s6_addr32[word]=htonl(0x20010db8+word+(dir?0:10));
      }
     }
     struct flow_offload_tuple *input=&flow.tuplehash[1].tuple;
-    flow.tuplehash[1].tuple.encap_num=2;
-    flow.tuplehash[1].tuple.encap[0].proto=htons(ETH_P_8021Q);
-    flow.tuplehash[1].tuple.encap[0].id=100;
-    flow.tuplehash[1].tuple.encap[1].proto=htons(ETH_P_PPP_SES);
-    flow.tuplehash[1].tuple.encap[1].id=sid;
+    if(jack) {
+     struct flow_offload_tuple *client=&flow.tuplehash[0].tuple;
+     client->encap_num=1;
+     client->encap[0].proto=htons(ETH_P_8021Q);
+     client->encap[0].id=20;
+     if(ipv6)input->dst_port=client->src_port; /* Routed without NAT. */
+    }
+    input->encap_num=2;
+    input->encap[0].proto=htons(ETH_P_8021Q);
+    input->encap[0].id=wan_vid;
+    input->encap[1].proto=htons(ETH_P_PPP_SES);
+    input->encap[1].id=sid;
     struct nf_flow_match match={};
     assert(!nf_flow_rule_match(&match,input,NULL));
     assert(match.dissector.used_keys&BIT_ULL(FLOW_DISSECTOR_KEY_PPPOE));
@@ -318,7 +334,7 @@ int main(void)
     assert(match.key.pppoe.session_id==htons(sid));
     assert(match.key.pppoe.ppp_proto==htons(ipv6?PPP_IPV6:PPP_IP));
     assert(match.mask.pppoe.session_id==65535 && match.mask.pppoe.ppp_proto==65535);
-    assert(match.key.meta.ingress_ifindex==4 && match.key.vlan.vlan_id==100);
+    assert(match.key.meta.ingress_ifindex==pon.ifindex && match.key.vlan.vlan_id==wan_vid);
     memset(&match,0,sizeof(match));
     assert(!nf_flow_rule_match(&match,&flow.tuplehash[direction].tuple,NULL));
     struct flow_rule rule={.used=match.dissector.used_keys,.meta=match.key.meta,
@@ -341,33 +357,55 @@ int main(void)
      assert(rule.action.entries[rule.action.num_entries-1].id==FLOW_ACTION_VLAN_PUSH);
     }
     ethernet_actions(&nf,source,destination,direction?&lan:&pon);
+    /* FE callbacks for the opposite physical ingress must decline. */
+    struct rtl_fe_rule wrong_port={};
+    assert(fe_parse(direction?&lp:&pp,&cls,&wrong_port)==-EOPNOTSUPP);
     assert(!fe_parse(direction?&pp:&lp,&cls,&parsed));
     assert(parsed.ipv6==ipv6 && parsed.pppoe_input==direction);
     assert(parsed.action.translate==!ipv6);
-    if(!ipv6)assert(parsed.action.address==(direction?0x0a172a01:0xc0a8471c));
+    if(!ipv6) {
+     assert(parsed.action.address==(direction?0x0a172a01:0xc0a8471c));
+     assert(parsed.action.translate_destination==direction && parsed.action.port==(direction?53123:12341));
+    }
+    assert(parsed.key.ingress==(direction?7:ni));
+    if(ipv6)assert(parsed.key6.ingress==parsed.key.ingress);
+    assert(parsed.vlan_count==(direction||jack));
+    if(parsed.vlan_count)assert(parsed.vlan[0].vid==(direction?wan_vid:20));
+    assert(parsed.action.vlan_set && parsed.action.vlan_count==(!direction||jack));
+    if(parsed.action.vlan_count)assert(parsed.action.vlan[0].vid==(direction?20:wan_vid));
     assert(parsed.pppoe_session==(direction?sid:0));
     assert(parsed.egress_pppoe==(direction?0:3U|sid<<2));
     assert(parsed.mtu==(direction?0:1492));
-    assert(parsed.ethernet_bytes==(direction?14:26));
+    assert(parsed.ethernet_bytes==(direction?(jack?18:14):26));
     for(unsigned int llid=0;llid<32;llid++) {
      pp.llid=llid;pp.destination=32+llid;
      memset(&parsed,0,sizeof(parsed));
      assert(!fe_parse(direction?&pp:&lp,&cls,&parsed));
      assert(parsed.key.llid==(direction?llid:0));
      assert(parsed.key6.llid==(ipv6&&direction?llid:0));
-     assert(parsed.action.destination==(direction?0:32+llid));
+     assert(parsed.action.destination==(direction?ni:32+llid));
     }
     pp.llid=0;pp.destination=32;
     struct rtl_itu_paths paths={.count=1,.path={{.alloc_id=1063,.gem_id=0x8327,
-     .vlan=100,.tcont=3,.pbits=255,.downstream_pbits=255,.queue=2,.encrypted=1,.index=8}}};
+     .vlan=wan_vid,.tcont=3,.pbits=255,.downstream_pbits=255,.queue=2,.encrypted=1,.index=8}}};
     fe.itu_netdev=&pon;fe.itu_paths=&paths;
     memset(&parsed,0,sizeof(parsed));
     assert(!fe_parse(direction?&pp:&lp,&cls,&parsed));
     assert(parsed.key.llid==(direction?8:0));
     if(ipv6)assert(parsed.key6.llid==(direction?8:0));
-    assert(parsed.action.destination==(direction?0:35));
+    assert(parsed.action.destination==(direction?ni:35));
     assert(parsed.action.gem_set==!direction && parsed.action.deep_queue==!direction);
     if(!direction)assert(parsed.action.gem_index==8 && parsed.action.cos==2);
+    /* Read the packed ITU action back at the hardware bit offsets. */
+    rtl_fe_ipv4_action(words,&parsed.action);
+    assert(((words[0]>>7)&1)==!direction);            /* DeepQ */
+    assert(((words[0]>>8)&1023)==(direction?ni:8));  /* NI or GEM index */
+    assert(((words[0]>>18)&1)==!direction);          /* mode 1 GEM */
+    assert(((words[3]>>10)&31)==(direction?0:3));    /* TCONT */
+    assert(((words[3]>>23)&7)==(direction?0:2));     /* COS */
+    assert(((words[4]>>19)&4095)==(direction?(jack?20:0):wan_vid));
+    assert(((words[5]>>2)&3)==(!direction||jack));
+    assert(((words[5]>>30)&1)==direction);           /* PPPoE pop */
     paths.path[0].pbits=1;
     memset(&parsed,0,sizeof(parsed));
     assert(fe_parse(direction?&pp:&lp,&cls,&parsed)==(direction?0:-EOPNOTSUPP));
@@ -383,7 +421,11 @@ int main(void)
     rtl_fe_ipv4_action(words,&parsed.action);
     assert(((words[190/32]>>(190%32))&1)==direction);
     assert(!((words[189/32]>>(189%32))&1));
+    pppoe_cases++;
    }
+ }
+ assert(pppoe_cases==40);
+ lp.source=lp.destination=0;lan.ifindex=2;
 
  /* Actual Wi-Fi UDP parser/SWO capture: HKEY_ID must name mask62. */
  {
@@ -466,11 +508,12 @@ int main(void)
     }
     bridge_cases++;
    }
- printf("Native flow parser: %u NAT/IPv6, %u VLAN/QinQ, 8 bidirectional PPPoE and %u transparent bridge vectors passed\n",cases,vlan_cases,bridge_cases);
+ printf("Native flow parser: %u NAT/IPv6, %u VLAN/QinQ, %u bidirectional PPPoE and %u transparent bridge vectors passed\n",cases,vlan_cases,pppoe_cases,bridge_cases);
 }
 '''
 
 parts = [common, re.search(r'struct rtl_fe_rule \{.*?\n\};', native, re.S)[0]]
+parts.append(function((drivers / 'rtl9617c-xram.c').read_text(),'rtl_lan_number'))
 parts += [function(native,n) for n in ('fe_vlan_tpid','fe_vlan_match')]
 parts += [(drivers / 'rtl9617c-fe-vlan.h').read_text()]
 parts += [function(native,n) for n in ('fe_parse_bridge','fe_parse')]
@@ -499,6 +542,7 @@ report.write_text(json.dumps({
     'production_source_sha256':hashlib.sha256(native.encode()).hexdigest(),
     'Linux_NAT_builder_sha256':hashlib.sha256(upstream.encode()).hexdigest(),
     'Linux_version':'6.18.55','TCP_UDP_both_directions':True,
-    'vectors':1028,'IPv6_128bit_route_vectors':4,'Linux_VLAN_QinQ_vectors':288,'PPPoE_IPv4_IPv6_both_directions':8,'sanitizers':['ASan','UBSan'],
+    'vectors':1028,'IPv6_128bit_route_vectors':4,'Linux_VLAN_QinQ_vectors':288,
+    'PPPoE_IPv4_IPv6_both_directions':40,'PPPoE_VLAN41_LAN20_vectors':32,'sanitizers':['ASan','UBSan'],
     'hardware_flowtable_acceptance':False,
 },indent=2)+'\n')

@@ -120,13 +120,53 @@ int main(void) {
   .vlan_count=1,.vlan={{.vid=41,.tpid=1}}};
  assert(!fe_itu_rule(&routed) && routed.key.llid==8 && routed.vlan[0].vid==41);
  routed.bridge=true;assert(fe_itu_rule(&routed)==-EOPNOTSUPP);
+ /* Synthetic check after TC translation, no ASIC, no capture. */
+ for(unsigned pcp=0;pcp!=8;pcp++) {
+  struct rtl_fe_rule up={.input=&lp,.output=&pp,.key={.protocol=6},.egress_pppoe=3U|(3U<<2),
+   .vlan_count=1,.vlan={{.vid=20,.tpid=1}},.mtu=1492,
+   .action={.vlan_set=1,.vlan_count=1,.vlan={{.vid=41,.tpid=1,.priority=pcp}}}};
+  assert(!fe_itu_rule(&up));
+  assert(up.action.gem_index==8 && up.action.destination==33 && up.action.deep_queue==1);
+  assert(up.ethernet_bytes==26 && up.action.cos==3 && up.action.vlan_count==1 && up.action.vlan_set);
+  rtl_fe_ipv4_action(words,&up.action);
+  assert((words[4]>>19&4095)==41 && (words[5]>>2&3)==1 && (words[3]>>23&7)==3);
+  assert((words[3]>>30&1) && ((words[3]>>31)|((words[4]&3)<<1))==pcp);
+  for(unsigned dei=0;dei!=2;dei++) {
+   struct rtl_evto_packet in, out;
+   struct rtl_fe_vlan tag = {.vid=41,.tpid=1,.priority=pcp,.dei=dei};
+   fe_evto_packet(&in,&tag,1,ETH_P_PPP_SES);
+   in.service_entry=true;
+   assert(rtl_itu_path_receive_vlan(service,8,&in,&out)==&service->path[0]);
+   assert(fe_evto_equal(&in,&out));
+  }
+ }
+ struct rtl_fe_rule down={.input=&pp,.output=&lp,.key={.protocol=6},.pppoe_input=true,
+  .pppoe_session=3,.vlan_count=1,.vlan={{.vid=41,.tpid=1}},
+  .action={.pppoe_pop=1,.vlan_set=1,.vlan_count=1,.vlan={{.vid=20,.tpid=1}}}};
+ routed=down;
+ assert(!fe_itu_rule(&routed) && routed.key.llid==8 && routed.vlan[0].vid==41);
+ rtl_fe_ipv4_action(words,&routed.action);
+ assert((words[4]>>19&4095)==20 && (words[5]>>2&3)==1 && (words[5]>>30&1));
+ for(unsigned pcp=0;pcp!=8;pcp++) {
+  service->path[0].downstream_pbits=255^(1<<pcp);
+  routed=down;
+  assert(fe_itu_rule(&routed)==-EOPNOTSUPP);
+ }
+ service->path[0].downstream_pbits=255;
+ routed=down;
+ routed.vlan[0].vid=46;
+ assert(fe_itu_rule(&routed)==-EOPNOTSUPP);
+ puts("Synthetic EVTO VID20/41 PPPoE: 8 upstream PCP tags, 16 downstream PCP/DEI variants, downstream pop + VID20, unsafe PCP masks and wrong VID rejected.");
  free(service);
  puts("Local VLAN WAN: both routed hardware directions start after UNI; tagged bridge traffic still rejected by OLT policy");
  puts("EVTO FE: routed upstream editor words, both learned bridge directions, original wire GEM/TCI and configuration generation passed");
 }
 '''
-functions = ''.join(function(name) for name in ['fe_bridge_physical','fe_bridge_frame',
-    'fe_bridge_wire','fe_bridge_capture','fe_bridge_forwarded','fe_bridge_ports','fe_bridge_learn','fe_bridge_work'])
+functions = ''.join(function(name) for name in [
+    'fe_bridge_invalidate_pending', 'rtl9617c_bridge_hairpin_flush',
+    'fe_bridge_hairpin_port', 'fe_bridge_physical', 'fe_bridge_frame',
+    'fe_bridge_wire', 'fe_bridge_hairpin_policy', 'fe_bridge_capture',
+    'fe_bridge_forwarded', 'fe_bridge_ports', 'fe_bridge_learn', 'fe_bridge_work'])
 with tempfile.TemporaryDirectory(prefix='fe-evto-') as temp:
     work = Path(temp)
     (work / 'test.c').write_text(common + structs + backend +
