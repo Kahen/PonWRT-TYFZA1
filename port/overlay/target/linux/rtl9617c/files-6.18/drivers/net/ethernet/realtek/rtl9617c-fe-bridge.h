@@ -316,7 +316,8 @@ static int fe_bridge_learn(struct rtl_fe_bridge *bridge,const struct fe_bridge_p
  data.key=(struct rtl_fe_ipv4_key){.ingress=data.input->source,.llid=data.input->llid,
   .mask=data.input->wifi_id?58:59};
  data.action=(struct rtl_fe_ipv4_action){.bridge=1,.destination=data.output->destination,
-  .deep_queue=data.output->destination>=32 || (data.input->wifi_id && data.output->destination<FE_LAN_PORTS),
+  .deep_queue=data.output->destination>=32 ||
+   ((data.input->wifi_id || data.input->destination>=32) && data.output->destination<FE_LAN_PORTS),
   .check_mask=data.key.mask};
  data.ethernet_protocol=packet->input.protocol;
  data.pppoe_input=packet->input.protocol==ETH_P_PPP_SES;

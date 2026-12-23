@@ -207,9 +207,15 @@ int main(void)
     assert(parsed.action.translate && parsed.action.translate_destination==dir);
     assert(parsed.action.address==(dir?0x0a172a01:0xc0a8471c));
     assert(parsed.action.port==(dir?port:65536-port));
-    assert(parsed.action.destination==(dir?0:32) && parsed.action.deep_queue==!dir);
+    /* Upstream uses the PON deep queue; PON-to-LAN uses the LAN port's. */
+    assert(parsed.action.destination==(dir?0:32) && parsed.action.deep_queue);
     assert(parsed.action.check_mask==63);
     assert(!memcmp(parsed.source,source,6) && !memcmp(parsed.destination,destination,6));
+    /* Only a PON feeder changes the LAN path: LAN-to-LAN stays direct. */
+    pp.source=pp.destination=1;memset(&parsed,0,sizeof(parsed));
+    assert(!fe_parse(dir?&pp:&lp,&cls,&parsed));
+    assert(parsed.action.destination==(dir?0:1) && !parsed.action.deep_queue);
+    pp.source=7;pp.destination=32;
     rule.used|=1U<<FLOW_DISSECTOR_KEY_VLAN;
     assert(fe_parse(dir?&pp:&lp,&cls,&parsed)==-EOPNOTSUPP);
     rule.used&=~(1U<<FLOW_DISSECTOR_KEY_VLAN);
@@ -366,7 +372,7 @@ int main(void)
     assert(parsed.key.llid==(direction?8:0));
     if(ipv6)assert(parsed.key6.llid==(direction?8:0));
     assert(parsed.action.destination==(direction?0:35));
-    assert(parsed.action.gem_set==!direction && parsed.action.deep_queue==!direction);
+    assert(parsed.action.gem_set==!direction && parsed.action.deep_queue);
     if(!direction)assert(parsed.action.gem_index==8 && parsed.action.cos==2);
     paths.path[0].pbits=1;
     memset(&parsed,0,sizeof(parsed));
@@ -383,6 +389,8 @@ int main(void)
     rtl_fe_ipv4_action(words,&parsed.action);
     assert(((words[190/32]>>(190%32))&1)==direction);
     assert(!((words[189/32]>>(189%32))&1));
+    /* PPPoE downstream to LAN: packed DEEPQ (bit7) with the LAN MCGID (bits8..17). */
+    assert(((words[0]>>7)&1) && ((words[0]>>8)&1023)==(direction?0:32));
    }
 
  /* Actual Wi-Fi UDP parser/SWO capture: HKEY_ID must name mask62. */
@@ -440,7 +448,7 @@ int main(void)
     assert(parsed.bridge && parsed.action.bridge && parsed.action.check_mask==61);
     assert(!memcmp(parsed.source,source,6) && !memcmp(parsed.destination,destination,6));
     assert(parsed.ethernet_protocol==ethernet_types[kind] && parsed.vlan_count==tags);
-    assert(parsed.action.destination==(direction?0:32));
+    assert(parsed.action.destination==(direction?0:32) && parsed.action.deep_queue);
     assert(parsed.pppoe_session==(kind==2?0x1234:0));
     assert(!parsed.egress_pppoe && !parsed.action.pppoe_pop && !parsed.action.translate);
     rtl_fe_ipv4_action(words,&parsed.action);
@@ -470,7 +478,8 @@ int main(void)
 }
 '''
 
-parts = [common, re.search(r'struct rtl_fe_rule \{.*?\n\};', native, re.S)[0]]
+parts = [common, re.search(r'^#define FE_LAN_PORTS \d+$', native, re.M)[0],
+         re.search(r'struct rtl_fe_rule \{.*?\n\};', native, re.S)[0]]
 parts += [function(native,n) for n in ('fe_vlan_tpid','fe_vlan_match')]
 parts += [(drivers / 'rtl9617c-fe-vlan.h').read_text()]
 parts += [function(native,n) for n in ('fe_parse_bridge','fe_parse')]
