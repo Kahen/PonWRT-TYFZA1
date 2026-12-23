@@ -226,7 +226,8 @@ int main(void){
  fe_bridge_forwarded(&bridge,&skb,&output);fe_bridge_work(&bridge.work.work);
  assert(installed==2 && last.vlan_count==1 && last.ingress_tci[0]==0xb064);
  assert(last.action.vlan_set && last.action.vlan_count==0 && last.action.destination==0);
- assert(!last.action.deep_queue);
+ /* PON-to-LAN enters the LAN port's deep queue, like Wi-Fi-to-LAN below. */
+ assert(last.action.deep_queue);
  /* Same MACs/session, different PPP protocol: use the real second CAM ID. */
  skb.frame[21]=0x57;skb.tagged=true;skb.vlan=0xb064;skb.extension=false;
  fe_bridge_wire(&bridge,&skb,&wire);skb.tagged=false;skb.vlan=0;
@@ -269,6 +270,7 @@ int main(void){
   assert(installed==(admitted==6?5:4));
  }
  assert(last.input==&pp && last.output==&pp && last.key.mask==58);
+ assert(!last.action.deep_queue); /* A Wi-Fi hairpin has no LAN output. */
  fe_bridge_forwarded(&bridge,&skb,&output);
  assert(!rtl9617c_bridge_hairpin_flush(&net,&pon));
  assert(fe.flows.next==&fe.flows);

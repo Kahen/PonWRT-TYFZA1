@@ -729,7 +729,10 @@ static int fe_parse_bridge(struct rtl_fe_port *port,struct flow_rule *rule,struc
  if(!data->output || data->input==data->output)return -EOPNOTSUPP;
  data->action.bridge=1;
  data->action.destination=data->output->destination;
- data->action.deep_queue=data->output->destination>=32;
+ /* PON downstream arrives in line-rate bursts that a LAN MAC's direct L2TM
+  * path cannot absorb; send it through that port's rate-shaped deep queue. */
+ data->action.deep_queue=data->output->destination>=32 ||
+  (port->destination>=32 && data->output->destination<FE_LAN_PORTS);
  data->action.check_mask=data->key.mask;
  data->action.vlan_count=count;data->action.vlan_set=changed;
  data->ethernet_bytes=ETH_HLEN+VLAN_HLEN*count+(data->pppoe_input?8:0);
@@ -890,8 +893,11 @@ static int fe_parse(struct rtl_fe_port *port,struct flow_cls_offload *cls,struct
   * Linux perform a partial-stack edit; a new tag is fully specified. */
  if(vlan_changed)
   for(i=0;i<output_vlan_count;i++)if(!vlan_known[i])return -EOPNOTSUPP;
+ /* As for bridged rules: PON-to-LAN traffic uses the LAN port's deep queue. */
  data->action=(struct rtl_fe_ipv4_action){.destination=data->output->destination,.check_mask=port->wifi_id?62:63,
-  .deep_queue=data->output->destination>=32,.translate=source_changed||destination_changed,
+  .deep_queue=data->output->destination>=32 ||
+   (port->destination>=32 && data->output->destination<FE_LAN_PORTS),
+  .translate=source_changed||destination_changed,
   .translate_destination=destination_changed,.address=ntohl(destination_changed?new_destination:new_source),
   .port=ntohs(destination_changed?new_dport:new_sport)};
  data->action.vlan_set=vlan_changed;
