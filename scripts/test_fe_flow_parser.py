@@ -384,6 +384,7 @@ int main(void)
      assert(parsed.key.llid==(direction?llid:0));
      assert(parsed.key6.llid==(ipv6&&direction?llid:0));
      assert(parsed.action.destination==(direction?ni:32+llid));
+     assert(parsed.action.deep_queue==!direction); /* No ITU path yet. */
     }
     pp.llid=0;pp.destination=32;
     struct rtl_itu_paths paths={.count=1,.path={{.alloc_id=1063,.gem_id=0x8327,
@@ -394,11 +395,11 @@ int main(void)
     assert(parsed.key.llid==(direction?8:0));
     if(ipv6)assert(parsed.key6.llid==(direction?8:0));
     assert(parsed.action.destination==(direction?ni:35));
-    assert(parsed.action.gem_set==!direction && parsed.action.deep_queue==!direction);
+    assert(parsed.action.gem_set==!direction && parsed.action.deep_queue);
     if(!direction)assert(parsed.action.gem_index==8 && parsed.action.cos==2);
     /* Read the packed ITU action back at the hardware bit offsets. */
     rtl_fe_ipv4_action(words,&parsed.action);
-    assert(((words[0]>>7)&1)==!direction);            /* DeepQ */
+    assert((words[0]>>7)&1);                         /* LAN and GEM DeepQ */
     assert(((words[0]>>8)&1023)==(direction?ni:8));  /* NI or GEM index */
     assert(((words[0]>>18)&1)==!direction);          /* mode 1 GEM */
     assert(((words[3]>>10)&31)==(direction?0:3));    /* TCONT */
@@ -406,6 +407,14 @@ int main(void)
     assert(((words[4]>>19)&4095)==(direction?(jack?20:0):wan_vid));
     assert(((words[5]>>2)&3)==(!direction||jack));
     assert(((words[5]>>30)&1)==direction);           /* PPPoE pop */
+    if(direction) {
+     /* The internal Wi-Fi endpoint is not a LAN deep queue. */
+     lp.destination=16;lp.wifi_id=1;
+     memset(&parsed,0,sizeof(parsed));
+     assert(!fe_parse(&pp,&cls,&parsed));
+     assert(parsed.action.destination==16 && !parsed.action.deep_queue);
+     lp.destination=ni;lp.wifi_id=0;
+    }
     paths.path[0].pbits=1;
     memset(&parsed,0,sizeof(parsed));
     assert(fe_parse(direction?&pp:&lp,&cls,&parsed)==(direction?0:-EOPNOTSUPP));
@@ -421,6 +430,8 @@ int main(void)
     rtl_fe_ipv4_action(words,&parsed.action);
     assert(((words[190/32]>>(190%32))&1)==direction);
     assert(!((words[189/32]>>(189%32))&1));
+    assert(((words[0]>>7)&1)==!direction);
+    assert(((words[0]>>8)&1023)==(direction?ni:32));
     pppoe_cases++;
    }
  }
@@ -480,6 +491,7 @@ int main(void)
     }
     assert(!fe_parse(direction?&pp:&lp,&cls,&parsed));
     assert(parsed.bridge && parsed.action.bridge && parsed.action.check_mask==61);
+    assert(parsed.action.deep_queue==!direction);
     assert(!memcmp(parsed.source,source,6) && !memcmp(parsed.destination,destination,6));
     assert(parsed.ethernet_protocol==ethernet_types[kind] && parsed.vlan_count==tags);
     assert(parsed.action.destination==(direction?0:32));
@@ -512,7 +524,8 @@ int main(void)
 }
 '''
 
-parts = [common, re.search(r'struct rtl_fe_rule \{.*?\n\};', native, re.S)[0]]
+parts = [common, re.search(r'^#define FE_LAN_PORTS \d+$', native, re.M)[0],
+         re.search(r'struct rtl_fe_rule \{.*?\n\};', native, re.S)[0]]
 parts.append(function((drivers / 'rtl9617c-xram.c').read_text(),'rtl_lan_number'))
 parts += [function(native,n) for n in ('fe_vlan_tpid','fe_vlan_match')]
 parts += [(drivers / 'rtl9617c-fe-vlan.h').read_text()]

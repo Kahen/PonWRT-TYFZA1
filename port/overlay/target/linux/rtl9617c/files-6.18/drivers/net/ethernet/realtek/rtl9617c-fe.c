@@ -896,6 +896,11 @@ static int fe_parse(struct rtl_fe_port *port,struct flow_cls_offload *cls,struct
   .port=ntohs(destination_changed?new_dport:new_sport)};
  data->action.vlan_set=vlan_changed;
  data->action.pppoe_pop=data->pppoe_input && !data->egress_pppoe;
+ /* Feed routed ITU PPPoE downloads through the LAN queue shaped by
+  * rtl_qm_lan_dq_rate(). Keep bridge and Wi-Fi forwarding independent. */
+ if(data->action.pppoe_pop && port->netdev==port->fe->itu_netdev &&
+    !data->output->wifi_id && data->output->destination<FE_LAN_PORTS)
+  data->action.deep_queue=1;
  data->action.vlan_count=output_vlan_count;
  memcpy(data->action.vlan,output_vlan,sizeof(output_vlan));
  data->ethernet_bytes=ETH_HLEN+VLAN_HLEN*output_vlan_count+(data->egress_pppoe?8:0);
