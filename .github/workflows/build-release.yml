@@ -9,6 +9,11 @@ on:
       release_tag:
         description: Release tag for publishing (an existing tag must match the selected commit)
         required: false
+      stage_run_id:
+        description: Upload an existing successful build to its matching prerelease draft only (requires release_tag)
+        type: string
+        required: false
+        default: ''
       build_only:
         description: Build and upload workflow artifacts only
         type: boolean
@@ -32,7 +37,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  stage-draft:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.stage_run_id != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.stage_run_id }}
+      TAG: ${{ inputs.release_tag }}
+      CONFLICT: ${{ inputs.build_only || inputs.replace_release || inputs.config_file != '' }}
+    steps:
+      - name: Verify build provenance and stage firmware without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CONFLICT" == false && "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^tyfza1-[a-zA-Z0-9._-]+$ ]]
+          [[ "$GITHUB_REF_TYPE" == branch ]]
+          run="repos/$GH_REPO/actions/runs/$RUN_ID"
+          sha=$(gh api "$run" | jq -er --arg branch "$GITHUB_REF_NAME" --arg repo "$GH_REPO" '
+            select(.conclusion == "success" and .head_branch == $branch and
+                   .head_repository.full_name == $repo and .path == ".github/workflows/build-release.yml" and
+                   (.event == "workflow_dispatch" or .event == "push")) | .head_sha')
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg tag "$TAG" --arg sha "$sha" '
+              .tagName == $tag and .isDraft and .isPrerelease and .targetCommitish == $sha and (.assets | length == 0)'
+          artifact=$(gh api "$run/artifacts" | jq -ec --arg sha "$sha" '
+            [.artifacts[] | select(.name == "firmware-and-build-log" and .expired == false and
+              .workflow_run.head_sha == $sha)] | select(length == 1) | .[0]')
+          id=$(jq -er '.id' <<< "$artifact")
+          digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' <<< "$artifact")
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > build.zip
+          echo "${digest#sha256:}  build.zip" | sha256sum -c -
+          files=(sysupgrade.bin tyfza1-telnet-install.tar.gz tyfza1-apk.tar.gz SHA256SUMS COPYING PonWRT-TYFZA1-source.tar.gz)
+          unzip -j build.zip "${files[@]/#/release/}"
+          sha256sum "${files[@]:0:3}" | cmp - SHA256SUMS
+          gzip -dc PonWRT-TYFZA1-source.tar.gz > source.tar
+          test "$(git get-tar-commit-id < source.tar)" = "$sha"
+          gh release upload "$TAG" "${files[@]}"
+
   firmware:
+    if: ${{ !inputs.stage_run_id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
