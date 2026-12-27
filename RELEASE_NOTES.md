@@ -1,3 +1,15 @@
+## v0.9.5-i1rc2-fullcone
+
+### TYFZA1 有线卸载与 Full Cone NAT 联合测试版
+
+- 保留 i1rc1 的 VLAN 流表修复和 ITU PON 拨号下行有线 DeepQ 规则。增加只读的 FE 动作位和 LAN 出队限速配置记录，未改限速、调度或缓冲阈值。
+- 合入 c7c9319 的 IPv4 UDP Full Cone 支持，按区域选择，默认关闭。仅对无限制的 IPv4 地址伪装区域生效。内置 nftables 版 miniupnpd 与 LuCI 管理界面，保留既有配置时请复核服务开关。
+- 内核、kmod、libnftnl、nftables 和 firewall4 来自本次构建。请仅使用本版配套 APK。不要绕过签名校验或混用旧版内核模块。
+
+### 验证与回退
+
+请先核对板型与本机专属备份，准备同机回退方案。升级将中断业务。保留配置不会自动保留所有自行安装的软件。建议在备用设备上检查升级兼容性、PPPoE、代理和 UPnP，再对照测试 Full Cone 开关及双向 FE 转发。四口吞吐和负载时延仍需实测。详见 [Issue #1](https://github.com/Kahen/PonWRT-TYFZA1/issues/1)。
+
 ## v0.9.5-i1rc1
 
 ### TYFZA1 有线卸载测试版
