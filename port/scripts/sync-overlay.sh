@@ -21,7 +21,7 @@ if ! grep -qx 'PKG_FIXUP:=autoreconf' "$TREE/package/libs/libnftnl/Makefile"; th
     sed -i '/^include .*\/package.mk/i PKG_FIXUP:=autoreconf' "$TREE/package/libs/libnftnl/Makefile"
 fi
 sed -i 's/^PKG_RELEASE:=4$/PKG_RELEASE:=5/' "$TREE/package/network/utils/nftables/Makefile"
-sed -i 's/^PKG_RELEASE:=2$/PKG_RELEASE:=3/' "$TREE/package/network/config/firewall4/Makefile"
+sed -i 's/^PKG_RELEASE:=[23]$/PKG_RELEASE:=4/' "$TREE/package/network/config/firewall4/Makefile"
 mkdir -p "$TREE/target/linux/rtl9617c"
 rsync -a --delete "$PORT/overlay/target/linux/rtl9617c/" "$TREE/target/linux/rtl9617c/"
 mkdir -p "$TREE/package/luci-app-tyfza1-pon"
@@ -40,6 +40,8 @@ cp "$PORT/host-patches/120-firewall4-netifd-lower-devices.patch" \
     "$TREE/package/network/config/firewall4/patches/120-firewall4-netifd-lower-devices.patch"
 cp "$PORT/host-patches/121-firewall4-interface-topology.patch" \
     "$TREE/package/network/config/firewall4/patches/121-firewall4-interface-topology.patch"
+cp "$PORT/host-patches/122-firewall4-pppoe-software-ingress.patch" \
+    "$TREE/package/network/config/firewall4/patches/122-firewall4-pppoe-software-ingress.patch"
 mkdir -p "$TREE/package/network/config/netifd/patches"
 cp "$PORT/host-patches/120-netifd-interface-topology.patch" \
     "$TREE/package/network/config/netifd/patches/120-netifd-interface-topology.patch"

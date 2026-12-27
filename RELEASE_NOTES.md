@@ -1,3 +1,15 @@
+## v0.9.5-i1rc3-fullcone
+
+### TYFZA1 有线卸载与 Full Cone NAT 联合测试版
+
+- 修复仅开软件卸载或硬件探测失败回退时，PPPoE 下行可能绕过快速路径的问题。仅当所选 PPPoE 接口直接叠在 `pon0` 上时，才给流表补挂 `pon0`。保留原有入口、VLAN ID、PPPoE 拨号和硬件模式的选口逻辑。
+- 包含 i1rc1 的 VLAN 匹配和有线 PPPoE DeepQ 改动、i1rc2 的 FE 动作位及出队限速配置记录。内置按区域启用的 IPv4 UDP Full Cone 和 nftables 版 UPnP。两项在全新配置中默认关闭，保留配置升级时应复核实际开关。
+- ARM64 虚拟机已复现并验证软件路径修复。真实光口、四个网口的硬件吞吐和负载时延仍待实机验证，详见 [Issue #1](https://github.com/Kahen/PonWRT-TYFZA1/issues/1)。
+
+### 升级前检查
+
+请先在备用机核对板型、存储布局、本机专属备份与回退镜像。升级会中断业务。保留配置不会自动恢复加装的软件或未列入备份的订阅文件。请仅配合本次构建的 APK，勿覆盖新公钥、混装旧内核模块或跳过签名检查。
+
 ## v0.9.5-i1rc2-fullcone
 
 ### TYFZA1 有线卸载与 Full Cone NAT 联合测试版

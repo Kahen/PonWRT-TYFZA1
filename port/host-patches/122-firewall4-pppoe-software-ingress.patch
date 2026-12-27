@@ -1,0 +1,32 @@
+From: TYFZA1 native port
+Subject: [PATCH] firewall4: hook the PON parent for software PPPoE offload
+
+The VLAN interface alone misses downstream packets when the flow key
+contains the parent ifindex and VLAN encapsulation. Limit the extra
+hook to a selected PPPoE device directly stacked on pon0.
+
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -564,6 +564,14 @@
+ 					if (fs.access(`/sys/class/net/${device}`))
+ 						push(devices, device);
+ 
++			// PPPoE replies match the flow tuple on the PON parent,
++			// before VLAN decapsulation. Keep the original zone hooks.
++			for (let name, net in this.state.networks) {
++				if (net.proto == "pppoe" && index(devices, net.physdev) >= 0 &&
++				    fs.access(`/sys/class/net/${net.physdev}/lower_pon0`))
++					push(devices, "pon0");
++			}
++
+ 			devices = sort(uniq(devices));
+ 		}
+ 
+@@ -631,6 +639,7 @@
+ 			for (let ifc in ifaces.interface) {
+ 				let net = {
+ 					up: ifc.up,
++					proto: ifc.proto,
+ 					device: ifc.l3_device ?? ifc.device,
+ 					physdev: ifc.device,
+ 					zone: ifc.data?.zone
