@@ -11,6 +11,17 @@ test "$(git -C "$TREE" rev-parse HEAD)" = "$PIN" || {
     exit 1
 }
 sh "$PORT/scripts/apply-openwrt-patches.sh" "$TREE"
+# Couple the Full Cone expression and userspace serializers with this kernel build.
+rsync -a "$PORT/fullcone/fullconenat-nft/" "$TREE/package/network/utils/fullconenat-nft/"
+install -D -m 0644 "$PORT/fullcone/libnftnl.patch" "$TREE/package/libs/libnftnl/patches/090-libnftnl-fullcone.patch"
+install -D -m 0644 "$PORT/fullcone/nftables.patch" "$TREE/package/network/utils/nftables/patches/090-nftables-fullcone.patch"
+install -D -m 0644 "$PORT/fullcone/firewall4.patch" "$TREE/package/network/config/firewall4/patches/090-firewall4-fullcone.patch"
+sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' "$TREE/package/libs/libnftnl/Makefile"
+if ! grep -qx 'PKG_FIXUP:=autoreconf' "$TREE/package/libs/libnftnl/Makefile"; then
+    sed -i '/^include .*\/package.mk/i PKG_FIXUP:=autoreconf' "$TREE/package/libs/libnftnl/Makefile"
+fi
+sed -i 's/^PKG_RELEASE:=4$/PKG_RELEASE:=5/' "$TREE/package/network/utils/nftables/Makefile"
+sed -i 's/^PKG_RELEASE:=2$/PKG_RELEASE:=3/' "$TREE/package/network/config/firewall4/Makefile"
 mkdir -p "$TREE/target/linux/rtl9617c"
 rsync -a --delete "$PORT/overlay/target/linux/rtl9617c/" "$TREE/target/linux/rtl9617c/"
 mkdir -p "$TREE/package/luci-app-tyfza1-pon"
