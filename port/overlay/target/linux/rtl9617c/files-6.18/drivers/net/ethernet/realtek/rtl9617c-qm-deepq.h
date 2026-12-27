@@ -81,17 +81,27 @@ static inline int rtl_qm_deepq_prepare(const struct rtl_dq_io *io, unsigned int 
 	return 0;
 }
 
+struct rtl_lan_dq_status {
+	unsigned int attempts, mbps, burst;
+	int rc;
+};
+
+static inline unsigned int rtl_qm_lan_dq_burst(unsigned int speed_mbps, unsigned int frame_bytes)
+{
+	unsigned int burst = (frame_bytes + 255) / 256;
+	unsigned int min_burst = (speed_mbps + 511) / 512;
+
+	return burst < min_burst ? min_burst : burst;
+}
+
 static inline int rtl_qm_lan_dq_rate(const struct rtl_dq_io *io, unsigned int port,
 	unsigned int speed_mbps, unsigned int frame_bytes)
 {
-	unsigned int index = 8 + port, burst = (frame_bytes + 255) / 256;
-	unsigned int min_burst = (speed_mbps + 511) / 512;
+	unsigned int index = 8 + port, burst = rtl_qm_lan_dq_burst(speed_mbps, frame_bytes);
 	int ret = io->indirect(io->context, 0x9310, 0x80000000U | index);
 
 	if (ret)
 		return ret;
-	if (burst < min_burst)
-		burst = min_burst;
 	io->write(io->context, 0x9318, (burst << 26) | (speed_mbps << 10));
 	io->write(io->context, 0x9314, (io->read(io->context, 0x9314) & ~0x1ffU) |
 		0x80U | (burst >> 6));

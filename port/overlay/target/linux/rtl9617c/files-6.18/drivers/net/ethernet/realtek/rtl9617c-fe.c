@@ -1205,7 +1205,7 @@ unlock:
  return ret;
 }
 
-static int fe_counters_show(struct seq_file *file,void *unused)
+static int fe_dump_flows(struct seq_file *file,bool show_dq)
 {
  struct rtl_fe *fe=file->private;
  struct rtl_dq_io io=fe_io(fe);
@@ -1215,7 +1215,8 @@ static int fe_counters_show(struct seq_file *file,void *unused)
  int ret;
 
  mutex_lock(&fe->lock);
- seq_puts(file,"hash input output pol_id dpid ingress_sid egress_sid age protocol source destination counter bytes packets drop_bytes drop_packets egress_word\n");
+ seq_puts(file,"hash input output pol_id dpid ingress_sid egress_sid age protocol source destination counter bytes packets drop_bytes drop_packets egress_word");
+ seq_puts(file,show_dq?" deep_queue\n":"\n");
  list_for_each_entry(flow,&fe->flows,list) {
   if(!flow->published)continue;
   ret=rtl_fe_main_age_read(&io,flow->hash_index,&age);
@@ -1238,24 +1239,36 @@ static int fe_counters_show(struct seq_file *file,void *unused)
   else
    seq_printf(file,"%u %pI4:%u %pI4:%u ",flow->protocol,
               flow->ip_source,flow->source_port,flow->ip_destination,flow->destination_port);
-  if(!flow->interface_owned) {
-   seq_puts(file,"- - - - - -\n");
-   continue;
+  if(!flow->interface_owned)
+   seq_puts(file,"- - - - - -");
+  else if(!flow->counted)
+   seq_printf(file,"- - - - - %08x",interface);
+  else {
+   ret=rtl_fe_tx_counter_read(&io,flow->counter,words);
+   if(ret){seq_printf(file,"error=%d\n",ret);continue;}
+   seq_printf(file,"%u %llu %u %llu %u %08x",flow->counter,
+              (u64)words[1]<<32|words[0],words[2]+words[3],
+              (u64)words[5]<<32|words[4],words[6],interface);
   }
-  if(!flow->counted) {
-   seq_printf(file,"- - - - - %08x\n",interface);
-   continue;
-  }
-  ret=rtl_fe_tx_counter_read(&io,flow->counter,words);
-  if(ret){seq_printf(file,"error=%d\n",ret);continue;}
-  seq_printf(file,"%u %llu %u %llu %u %08x\n",flow->counter,
-             (u64)words[1]<<32|words[0],words[2]+words[3],
-             (u64)words[5]<<32|words[4],words[6],interface);
+  /* This flag is in the published action, not the egress interface word.
+   * It records queue selection even for a flow without a counter slot. */
+  if(show_dq)
+   seq_printf(file," %u",!!(le32_to_cpu(action[0])&BIT(rtl_fe_action_fields[RTL_FE_DEEPQ].bit)));
+  seq_putc(file,'\n');
  }
  mutex_unlock(&fe->lock);
  return 0;
 }
+static int fe_counters_show(struct seq_file *file,void *unused)
+{
+ return fe_dump_flows(file,false);
+}
 DEFINE_SHOW_ATTRIBUTE(fe_counters);
+static int fe_counters_dq_show(struct seq_file *file,void *unused)
+{
+ return fe_dump_flows(file,true);
+}
+DEFINE_SHOW_ATTRIBUTE(fe_counters_dq);
 
 struct rtl_fe *rtl_fe_allocate(struct device *device,void __iomem *registers)
 {
@@ -1279,6 +1292,7 @@ struct rtl_fe *rtl_fe_allocate(struct device *device,void __iomem *registers)
  dma_wmb();
  fe->debug=debugfs_create_dir("rtl9617c-fe",NULL);
  debugfs_create_file("flows",0400,fe->debug,fe,&fe_counters_fops);
+ debugfs_create_file("flows_dq",0400,fe->debug,fe,&fe_counters_dq_fops);
  fe->bridge=fe_bridge_start(fe);
  if(IS_ERR(fe->bridge)) {
   int ret=PTR_ERR(fe->bridge);

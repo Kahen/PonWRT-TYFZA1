@@ -93,6 +93,7 @@ struct rtl_xram {
 	spinlock_t rx_lock;
 	struct mutex mib_lock;
 	struct mutex shaper_lock;
+	struct rtl_lan_dq_status lan_dq[5];
 	struct delayed_work mib_work;
 	unsigned long long mib_total[5][RTL_NI_MIB_COUNTERS];
 	bool rx_active;
@@ -302,11 +303,20 @@ static void rtl_adjust_link(struct net_device *dev)
 		if (lan->shared->qm_rx) {
 			struct rtl_xram *priv = lan->shared;
 			const struct rtl_dq_io io = {priv, rtl_mib_read, rtl_mib_write, rtl_mib_indirect};
+			unsigned int frame = dev->max_mtu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN;
+			unsigned int speed = phy->speed > 0 ? phy->speed : 0;
+			struct rtl_lan_dq_status *dq;
 			int ret;
 
 			mutex_lock(&priv->shaper_lock);
-			ret = phy->speed > 0 ? rtl_qm_lan_dq_rate(&io, lan->port, phy->speed,
-				dev->max_mtu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN) : -EINVAL;
+			ret = speed ? rtl_qm_lan_dq_rate(&io, lan->port, speed, frame) : -EINVAL;
+			if (lan->port < ARRAY_SIZE(priv->lan_dq)) {
+				dq = &priv->lan_dq[lan->port];
+				dq->attempts++;
+				dq->mbps = speed;
+				dq->burst = speed ? rtl_qm_lan_dq_burst(speed, frame) : 0;
+				dq->rc = ret;
+			}
 			mutex_unlock(&priv->shaper_lock);
 			if (ret) {
 				netdev_err(dev, "LAN dequeue rate %d failed: %d\n", phy->speed, ret);
@@ -1147,6 +1157,26 @@ static ssize_t pon_deepq_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(pon_deepq);
 
+/* Last link callback only. Do not select indirect tables from a reader.
+ * Zero attempts means unknown. Check current carrier separately. */
+static ssize_t lan_dq_programmed_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct rtl_xram *priv = netdev_priv(dev_get_drvdata(dev));
+	ssize_t len = sysfs_emit(buf, "ni dq attempts mbps burst_256b rc\n");
+	unsigned int port;
+
+	mutex_lock(&priv->shaper_lock);
+	for (port = 0; port < ARRAY_SIZE(priv->lan_dq); port++) {
+		const struct rtl_lan_dq_status *dq = &priv->lan_dq[port];
+
+		len += sysfs_emit_at(buf, len, "%u %u %u %u %u %d\n", port, port + 8,
+				     dq->attempts, dq->mbps, dq->burst, dq->rc);
+	}
+	mutex_unlock(&priv->shaper_lock);
+	return len;
+}
+static DEVICE_ATTR_RO(lan_dq_programmed);
+
 static ssize_t qm_wait_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct rtl_xram *priv = netdev_priv(dev_get_drvdata(dev));
@@ -1242,6 +1272,7 @@ static struct attribute *rtl_native_attrs[] = {
 	&dev_attr_qm_trace.attr,
 	&dev_attr_qm_pool.attr,
 	&dev_attr_pon_deepq.attr,
+	&dev_attr_lan_dq_programmed.attr,
 	&dev_attr_qm_wait.attr,
 	&dev_attr_qm_es.attr,
 	&dev_attr_qm_buffer.attr,
@@ -1254,7 +1285,7 @@ static umode_t rtl_native_visible(struct kobject *kobj, struct attribute *attr, 
 
 	if (!priv->qm_rx &&
 	    (attr == &dev_attr_qm_pool.attr || attr == &dev_attr_pon_deepq.attr || attr == &dev_attr_qm_trace.attr ||
-	     attr == &dev_attr_qm_wait.attr || attr == &dev_attr_qm_es.attr ||
+	     attr == &dev_attr_lan_dq_programmed.attr || attr == &dev_attr_qm_wait.attr || attr == &dev_attr_qm_es.attr ||
 	     attr == &dev_attr_qm_buffer.attr))
 		return 0;
 	return attr->mode;

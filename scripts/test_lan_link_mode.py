@@ -32,13 +32,14 @@ shim = r'''
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
 #define ETH_FCS_LEN 4
-struct rtl_xram { void *sgmii; int qm_rx, shaper_lock; };
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+struct rtl_xram { void *sgmii; int qm_rx, shaper_lock; struct rtl_lan_dq_status lan_dq[5]; };
 struct rtl_lan { struct rtl_xram *shared; unsigned int port; };
 struct phy_device { int link, speed, duplex; };
 struct net_device { struct rtl_lan lan; struct phy_device *phydev; int max_mtu; };
 static uint32_t regs[0x10000/4];
 static int s3_speed, calls;
-static unsigned int shaper_accesses;
+static unsigned int shaper_accesses, fail_at;
 static void mutex_lock(int *lock) { assert(!*lock); *lock=1; }
 static void mutex_unlock(int *lock) { assert(*lock); *lock=0; }
 static unsigned int rtl_mib_read(void *context, unsigned int reg) {
@@ -48,7 +49,7 @@ static void rtl_mib_write(void *context, unsigned int reg, unsigned int value) {
     assert(((struct rtl_xram *)context)->shaper_lock); regs[reg/4]=value;
 }
 static int rtl_mib_indirect(void *context, unsigned int reg, unsigned int value) {
-    rtl_mib_write(context,reg,value); shaper_accesses++; return 0;
+    rtl_mib_write(context,reg,value); shaper_accesses++; return shaper_accesses == fail_at ? -ETIMEDOUT : 0;
 }
 static void *netdev_priv(struct net_device *d) { return &d->lan; }
 static void rtl_update(struct rtl_xram *p, unsigned int reg, uint32_t mask, uint32_t value) {
@@ -80,17 +81,31 @@ int main(void) {
         assert(calls == (port==4));
         if(port==4) assert(s3_speed==speeds[i]);
         assert(!shared.shaper_lock && shaper_accesses==(shared.qm_rx?2U:0U));
+        struct rtl_lan_dq_status *dq=&shared.lan_dq[port];
+        if (!shared.qm_rx) assert(!dq->attempts);
         if(shared.qm_rx) {
+            assert(dq->attempts && !dq->rc && dq->mbps==(unsigned int)speeds[i] && dq->burst==6);
             assert(regs[0x9310/4]==(0xc0000000U | (8+port)));
             assert(regs[0x9318/4]==((6U<<26) | ((unsigned int)speeds[i]<<10)));
         }
         shaper_accesses=0;
+        unsigned int attempts=dq->attempts;
         phy.link=0; uint32_t saved=regs[cfg]; rtl_adjust_link(&dev); assert(regs[cfg]==saved); phy.link=1;
-        assert(!shaper_accesses);
+        assert(!shaper_accesses && attempts==dq->attempts);
         rtl_adjust_link(&dev);
         assert(calls == (port==4 ? 2 : 0));
         assert(!shared.shaper_lock && shaper_accesses==(shared.qm_rx?2U:0U));
     }
+    shared.qm_rx=1; dev.lan.port=4; phy.speed=2500;
+    for(fail_at=1;fail_at<=2;fail_at++) {
+        shaper_accesses=0;
+        rtl_adjust_link(&dev);
+        assert(shared.lan_dq[4].rc==-ETIMEDOUT && !shared.shaper_lock);
+    }
+    fail_at=0; phy.speed=-1; rtl_adjust_link(&dev);
+    assert(shared.lan_dq[4].rc==-EINVAL && !shared.lan_dq[4].mbps && !shared.lan_dq[4].burst);
+    phy.speed=2500; rtl_adjust_link(&dev);
+    assert(!shared.lan_dq[4].rc && shared.lan_dq[4].mbps==2500);
     puts("160 link cases: MAC interface, duplex, link up/down and negotiated QM shaper rate");
 }
 '''
