@@ -19,7 +19,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define dma_rmb() ((void)0)
 #define RTL_AX_NI_TX_ACTIVITY 0x1c000
 struct ieee80211_sta {unsigned id;};
-struct rtl_ax_tx {bool peer_authorized[128];void *hw;
+struct rtl_ax_tx {void (*peer_ready)(void *);void *peer_ready_context;bool peer_authorized[128];void *hw;
  struct {u8 *memory;} pe;struct {u32 tx_activity_seen[128][8];u64 ba_refreshes;} ni;};
 static struct ieee80211_sta stations[3]={{0},{1},{2}};
 static unsigned refreshed[3][8],locked,bh_disabled;

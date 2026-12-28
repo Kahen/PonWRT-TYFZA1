@@ -46,6 +46,8 @@ jobs:
           python3 scripts/test_wifi_offload_transaction.py
           python3 scripts/test_radio_key_cleanup.py
           python3 scripts/test_ni_release_inflight.py
+          python3 scripts/test_ni_tx_activity.py
+          python3 scripts/test_ni_uplink_pattern.py
           python3 scripts/test_radio_basic_control.py
           python3 scripts/test_radio_ba_trigger.py
           python3 scripts/test_radio_rpq_batch.py
@@ -67,4 +69,8 @@ jobs:
           artifacts/pe-test-env/bin/python scripts/test_pe_sta_rx.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_sta_tx.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_wifi_bss.py artifacts/pe-check
+          artifacts/pe-test-env/bin/python scripts/test_pe_epp_batch.py artifacts/pe-check
+          artifacts/pe-test-env/bin/python scripts/test_pe_epp_geometry.py artifacts/pe-check
+          artifacts/pe-test-env/bin/python scripts/test_pe_ni_descriptor_credit.py artifacts/pe-check
+          artifacts/pe-test-env/bin/python scripts/test_pe_recycle_credit.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_host_headers.py artifacts/pe-check/pe-tx.bin

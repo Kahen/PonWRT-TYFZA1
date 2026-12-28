@@ -25,7 +25,7 @@ ap, peer, destination = (bytes.fromhex(s) for s in
 
 def run(start, initial, outstanding, frames):
     cpu = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
-    for address, size in ((0x1fc00000, 0x10000), (base, 0x20000),
+    for address, size in ((0x1fc00000, 0x10000), (base, 0x80000),
                           (states, 0x20000), (payload, 0x4000),
                           (descriptors, 0x3000), (vp, 0x1000), (0x10000000, 0x10000)):
         cpu.mem_map(address, size)

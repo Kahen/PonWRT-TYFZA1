@@ -31,7 +31,7 @@ static u32 readl(void*p){u32 v=get_unaligned_le32(p);if((u8*)p==regs+0x104)v&=~(
 static void writel(u32 v,void*p){put_unaligned_le32(v,p);}
 #define readl_poll_timeout(a,v,c,d,t) ({v=readl(a);(c)?0:-ETIMEDOUT;})
 static void dma_wmb(void){}
-static int rtl_ax_tx_pause(struct rtl_ax_tx*t){(void)t;paused=true;return 0;}
+static int ni_runtime_pause(struct rtl_ax_tx*t){(void)t;paused=true;return 0;}
 static void rtl_ax_tx_open(struct rtl_ax_tx*t){(void)t;paused=false;}
 static void *dma_alloc_coherent(void*d,unsigned n,u32*a,int f){(void)d;(void)f;assert(paused&&n==8192);*a=0x5000000;allocations++;return calloc(1,n);}
 static void dma_free_coherent(void*d,unsigned n,void*p,u32 a){(void)d;(void)n;(void)a;assert(paused);releases++;free(p);}

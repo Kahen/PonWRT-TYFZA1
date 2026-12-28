@@ -5,11 +5,13 @@ import sys,struct,subprocess,json
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/"analysis/python-deps"))
 from unicorn import UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE,Uc,UC_ARCH_MIPS,UC_MODE_MIPS32,UC_MODE_LITTLE_ENDIAN
 from unicorn.mips_const import UC_MIPS_REG_A0,UC_MIPS_REG_A1,UC_MIPS_REG_A2,UC_MIPS_REG_SP,UC_MIPS_REG_RA,UC_MIPS_REG_V0
+from pe_tx_ownership_fixture import initialize
 p=Path(sys.argv[1])
 symbols={x[2]:int(x[0],16) for l in subprocess.check_output(["llvm-nm-18",str(p/"pe-wd.elf")],text=True).splitlines() if len(x:=l.split())==3}
 u=Uc(UC_ARCH_MIPS,UC_MODE_MIPS32|UC_MODE_LITTLE_ENDIAN)
 BASE,MB,NI,PAYLOAD,EPP=0x04000000,0x04002000,0x10000000,0x06000000,0x05000000
-for a,n in [(0x1fc00000,0x10000),(BASE,0x20000),(NI,0x10000),(PAYLOAD,0x200000),(0x12000000,0x10000),(EPP,0x80000),(0x10020000,0x1000)]:u.mem_map(a,n)
+for a,n in [(0x1fc00000,0x10000),(BASE,0x80000),(NI,0x10000),(PAYLOAD,0x200000),(0x12000000,0x10000),(EPP,0x80000),(0x10020000,0x1000)]:u.mem_map(a,n)
+initialize(u,BASE)
 u.mem_write(0x1fc00000,(p/"pe-tx.bin").read_bytes())
 def put(a,v):u.mem_write(a,struct.pack("<I",v))
 def get(a):return struct.unpack("<I",u.mem_read(a,4))[0]
@@ -17,31 +19,32 @@ for i,v in [(2,0xb2000000),(25,EPP),(114,0x7060),(115,0x7160),(167,15)]:put(MB+i
 put(NI+0x659c,1<<24)
 mac=[bytes.fromhex("020000000001"),bytes.fromhex("020000000002")]
 for peer in [1,2]:
- put(BASE+0x11a00+peer*4,1)
+ put(BASE+0x11a00+peer*4,1);put(BASE+0xd000+peer*32+8,26<<16)
  u.mem_write(BASE+0xe400+peer*8,mac[peer-1])
 def call(name):
  u.reg_write(UC_MIPS_REG_A0,MB|0xa0000000);u.reg_write(UC_MIPS_REG_A1,BASE|0xa0000000)
  u.reg_write(UC_MIPS_REG_A2,(BASE+0x7000)|0xa0000000)
- u.reg_write(UC_MIPS_REG_SP,(BASE+0x1fff0)|0xa0000000);u.reg_write(UC_MIPS_REG_RA,0x9fc01ff0)
- u.emu_start(symbols[name],0x9fc01ff0,count=100000)
+ u.reg_write(UC_MIPS_REG_SP,(BASE+0x1fff0)|0xa0000000);u.reg_write(UC_MIPS_REG_RA,0x9fc0fff0)
+ u.emu_start(symbols[name],0x9fc0fff0,count=100000)
 
 # Wrapped EPP batch: consecutive groups, interleaved peers/TIDs and compact EPP.
-rows=[(1,0),(1,0),(2,3),(1,0),(2,3),(2,3),(1,7),(1,7),(2,0)] + [(1,0),(2,3)] * 4
+# The PE derives QoS from Ethernet DSCP. Submit one more than its 64-BID budget.
+rows=[(1,0),(1,0),(2,4),(1,0),(2,4),(2,4),(1,6),(1,6),(2,0)] + [(1,0),(2,4)] * 28
 start=32752
 for n,(peer,tid) in enumerate(rows):
  at=PAYLOAD+n*2048
- frame=mac[peer-1]+bytes.fromhex("0200000000030800")+bytes(50)
+ frame=mac[peer-1]+bytes.fromhex("0200000000030800")+bytes([0x45,tid<<5])+bytes(48)
  u.mem_write(at+64,struct.pack(">II",0x80000000,(len(frame)+8)<<15|tid)+bytes(8)+frame)
  u.mem_write(EPP+((start+n*8)&32767),struct.pack("<II",at|0x50,1<<14|len(frame)+16))
 put(BASE+0x11c00,start);put(NI+0x7060,(start+len(rows)*8)&32767)
 put(BASE+0x19604,255)
 put(MB+171*4,1);put(BASE+0x19400,(start+3*8)&32767)
 writes=[]
-watch=u.hook_add(UC_HOOK_MEM_WRITE,lambda uc,access,at,size,value,data:writes.append((at,value)))
+watch=[u.hook_add(UC_HOOK_MEM_WRITE,lambda uc,access,at,size,value,data:writes.append((at,value)),begin=target,end=target+3) for target in (NI+0x7160,MB+171*4)]
 call("ni_ingest")
-assert get(NI+0x7160)==112 and get(MB+171*4)==0
+assert get(NI+0x7160)==496 and get(MB+171*4)==0
 assert next(i for i,(at,v) in enumerate(writes) if at==NI+0x7160)<next(i for i,(at,v) in enumerate(writes) if at==MB+171*4)
-assert get(MB+38*4)==16 and get(BASE+0x11804)==sum(peer==1 for peer,tid in rows[:16]) and get(BASE+0x11808)==sum(peer==2 for peer,tid in rows[:16])
+assert get(MB+38*4)==64 and get(BASE+0x11804)==sum(peer==1 for peer,tid in rows[:64]) and get(BASE+0x11808)==sum(peer==2 for peer,tid in rows[:64])
 call("ni_ingest")
 for peer,tid in set(rows):
  queue=peer*8+tid
@@ -55,20 +58,20 @@ for peer,tid in set(rows):
  assert get(BASE+0x16000+queue*4)==expected[-1]
 # COS selection and an invalid next entry must not publish an unconsumed BID.
 put(NI+0x659c,0x81<<24);put(NI+0x707c,8)
-at=PAYLOAD+20*2048
-u.mem_write(at+64,struct.pack(">II",0x80000000,72<<15|2)+bytes(8)+mac[1]+bytes.fromhex("0200000000030800")+bytes(50))
+at=PAYLOAD+70*2048
+u.mem_write(at+64,struct.pack(">II",0x80000000,72<<15|2)+bytes(8)+mac[1]+bytes.fromhex("0200000000030800")+bytes([0x45,1<<5])+bytes(48))
 u.mem_write(EPP+(7<<15),struct.pack("<II",at|0x50,80))
 call("ni_ingest"); assert get(NI+0x717c)==8
 put(NI+0x707c,16)
 call("ni_ingest"); assert get(NI+0x717c)==8
 # The write observer is only needed for ingestion's RD/fence ordering.
-u.hook_del(watch)
+for hook in watch:u.hook_del(hook)
 # Compare sparse active-TID selection with the original round-robin search.
-assert get(BASE+0x19604)==129 and get(BASE+0x19608)==13
+assert get(BASE+0x19604)==65 and get(BASE+0x19608)==19
 for peer in [1,2]:
  u.mem_write(BASE+0xd000+peer*32,struct.pack('<8I',0,0,26<<16,0,peer<<24,0,0,0))
 pending={key:[PAYLOAD+n*2048 for n,key2 in enumerate(rows) if key2==key] for key in set(rows)}
-pending[2,2]=[at]
+pending[2,1]=[at]
 peers=[1,2];cursor=1;put(MB+112*4,cursor)
 while peers:
  peer=peers.pop(0)
@@ -117,7 +120,7 @@ def lookup_probe(withdraw, compact=True):
  def link_write(uc,access,at,size,value,data):
   at&=0x1fffffff
   if PAYLOAD<=at<PAYLOAD+8*2048 and not (at-PAYLOAD)%2048:link_writes.append((at,value))
- links=u.hook_add(UC_HOOK_MEM_WRITE,link_write) if not withdraw else None
+ links=u.hook_add(UC_HOOK_MEM_WRITE,link_write,begin=PAYLOAD,end=PAYLOAD+8*2048-1) if not withdraw else None
  call('ni_ingest');u.hook_del(hook)
  if links:
   u.hook_del(links);assert len(link_writes)==8,link_writes
@@ -137,5 +140,6 @@ else:
  assert repeated['address']<=4
  assert repeated['EPP_head']==8 and repeated['EPP_base']==1 and repeated['clock']==0, repeated
  assert repeated['TSF_low']==1 and repeated['TSF_high']==2, repeated
- assert repeated['header1']==normal['header1']==8, (repeated,normal)
-print(json.dumps(dict(batch_budget=16,wrapped_ring=True,mixed_peer_TID_FIFO=True,compact_EPP=True,retire_fence_after_queue_and_consumer=True,COS_priority=True,invalid_entry_not_consumed=True,active_TID_round_robin=True,stale_active_mask_reset=True,repeated_peer_DDR_reads=repeated,withdrawn_peer_DDR_reads=withdrawn,mid_batch_admission_withdrawal_preserved=True)))
+ # Compact EPP has its own length. Only the ordinary descriptor needs Header1.
+ assert repeated["header1"]==0 and normal["header1"]==8, (repeated,normal)
+print(json.dumps(dict(batch_budget=64,wrapped_ring=True,mixed_peer_TID_FIFO=True,compact_EPP=True,retire_fence_after_queue_and_consumer=True,COS_priority=True,invalid_entry_not_consumed=True,active_TID_round_robin=True,stale_active_mask_reset=True,repeated_peer_DDR_reads=repeated,withdrawn_peer_DDR_reads=withdrawn,mid_batch_admission_withdrawal_preserved=True)))

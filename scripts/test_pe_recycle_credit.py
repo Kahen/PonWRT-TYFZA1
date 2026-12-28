@@ -4,17 +4,20 @@ from pathlib import Path
 import sys,struct,subprocess,json
 from unicorn import Uc,UC_ARCH_MIPS,UC_MODE_MIPS32,UC_MODE_LITTLE_ENDIAN,UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE
 from unicorn.mips_const import UC_MIPS_REG_A0,UC_MIPS_REG_A1,UC_MIPS_REG_SP,UC_MIPS_REG_RA
+from pe_tx_ownership_fixture import initialize
 p=Path(sys.argv[1]);sym={x[2]:int(x[0],16) for l in subprocess.check_output(['llvm-nm-18',str(p/'pe-wd.elf')],text=True).splitlines() if len(x:=l.split())==3}
 B,M,N,F=0x04000000,0x04002000,0x10000000,0x06000000
 def run(credit,busy,replenish):
  u=Uc(UC_ARCH_MIPS,UC_MODE_MIPS32|UC_MODE_LITTLE_ENDIAN)
- for a,n in [(0x1fc00000,0x10000),(B,0x20000),(N,0x10000),(F,0x20000),(0x07000000,0x1000)]:u.mem_map(a,n)
+ for a,n in [(0x1fc00000,0x10000),(B,0x80000),(N,0x10000),(F,0x20000),(0x07000000,0x1000)]:u.mem_map(a,n)
+ initialize(u,B,occupied=16)
  u.mem_write(0x1fc00000,(p/'pe-tx.bin').read_bytes())
  def put(a,v):u.mem_write(a,struct.pack('<I',v))
  def get(a):return struct.unpack('<I',u.mem_read(a,4))[0]
- for i,v in [(116,0x6380),(117,6),(30,16),(45,14),(46,126)]:put(M+4*i,v)
+ for i,v in [(116,0x6380),(117,6),(30,16),(45,14),(46,4094)]:put(M+4*i,v)
  for i in range(16):
-  put(B+0xc800+((126+i)&127)*4,i);put(B+0xc400+i*8,F+i*7*128);put(B+0xc404+i*8,1<<31)
+  put(B+0x30000+((4094+i)&4095)*4,i);put(B+0x20000+i*8,F+i*7*128);put(B+0x20004+i*8,1<<31)
+  put(B+0x35000+i*4,i);put(B+0x40000+i*4,i+1)
   for k in range(7):put(F+(i*7+k)*128,F+(i*7+k+1)*128 if k<6 else 0)
  put(N+0x6340,credit);put(N+0x6380,1<<31)
  counts=[0,0];sent=[]

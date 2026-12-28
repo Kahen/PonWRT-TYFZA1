@@ -22,7 +22,7 @@ symbols = {v[2]: int(v[0], 16) for line in subprocess.check_output(
 base, ni, epp, packet = 0x04000000, 0x10000000, 0x07000000, 0x06000000
 mailbox = base + 0x2000
 u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
-for address, size in [(0x1fc00000, 0x10000), (base, 0x20000), (ni, 0x10000),
+for address, size in [(0x1fc00000, 0x10000), (base, 0x80000), (ni, 0x10000),
                        (epp, 8 * 32768), (packet, 0x2000), (0x12000000, 0x10000)]:
     u.mem_map(address, size)
 u.mem_write(0x1fc00000, (directory / 'pe-tx.bin').read_bytes())
