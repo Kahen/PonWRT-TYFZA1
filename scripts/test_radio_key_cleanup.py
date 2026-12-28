@@ -64,6 +64,9 @@ struct rtl_ax_ap {
  bool ra_registered[128],ra_pending[128],station_ids[128],preload_peers[128];unsigned station_removed;
 };
 struct ieee80211_hw {struct rtl_ax_ap *radio;void *wiphy;};
+enum {JOIN_CAM,JOIN_DCTL};
+static int last_stage __attribute__((unused)),last_rc __attribute__((unused));
+#define rtl_ax_join_program(r,v,k,e,rc) do {last_stage=(e); last_rc=(rc);}while(0)
 enum fault {NONE,RETIRE,FLUSH,DCTL,CAM,CAM_INSTALL};
 static enum fault fault;
 static unsigned failures,queued,clears,dctls,offload_ready;
@@ -183,6 +186,7 @@ static void install_tests(void){
   failed.hw_key_idx=99;next.key[0]=9;fault=n<2?CAM_INSTALL:DCTL;failures=1;
   apply_failed_cam=n==1;apply_failed_dctl=n==3;
   assert(rtl_ax_set_key(&hw,SET_KEY,&(struct ieee80211_vif){},&first,&failed)==-ETIMEDOUT);
+  assert(last_stage==(n<2?JOIN_CAM:JOIN_DCTL) && last_rc==-ETIMEDOUT);
   assert(r.key_result==-ETIMEDOUT&&failed.hw_key_idx==99&&!(failed.flags&IEEE80211_KEY_FLAG_SW_MGMT_TX));
   assert(!r.security_roles[7].valid&&r.security_ids[0]&&r.security_deleting[0]&&r.security_aborting[0]&&queued==1);
   fault=NONE;assert(!rtl_ax_set_key(&hw,SET_KEY,&(struct ieee80211_vif){},&second,&next)&&next.hw_key_idx==1);

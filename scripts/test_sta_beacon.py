@@ -15,6 +15,7 @@ def function(name):
         end += 1
     return source[start:end]
 common = r'''
+#define rtl_ax_join_rx(...) ((void)0) /* exercised by test_radio_join.py */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

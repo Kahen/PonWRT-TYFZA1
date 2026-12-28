@@ -1562,6 +1562,7 @@ static void rtl_ax_monitor_tx(struct ieee80211_hw *hw,
 			aggregate = READ_ONCE(radio->tx_ba[macid].aggregation[tid]);
 			density = control->sta->deflink.ht_cap.ampdu_density;
 		}
+		rtl_ax_join_tx(radio, skb, info->control.vif, encap);
 		if (!rtl_ax_tx_submit(radio->tx, hw, skb, rate, gi, bandwidth, macid, aggregate, density,
 		    READ_ONCE(radio->tx_ba[macid].short_wd)))
 			return;
@@ -1867,6 +1868,7 @@ static int rtl_ax_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		rtl_ax_security_cam(cam, index, key->key);
 		ret = rtl_ax_command_flags(radio, RTL_AX_H2C_CMD, 1, 10, 1,
 			cam, sizeof(cam), false, true);
+		rtl_ax_join_program(radio, vif, key, JOIN_CAM, ret);
 		if (ret)
 			goto done;
 		role.valid |= BIT(slot);
@@ -1891,6 +1893,8 @@ static int rtl_ax_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		radio->security_unlink[index] = macid + 1;
 	ret = rtl_ax_command_flags(radio, RTL_AX_H2C_DATA, 1, 5, 9,
 		dctl, sizeof(dctl), false, true);
+	if (cmd == SET_KEY)
+		rtl_ax_join_program(radio, vif, key, JOIN_DCTL, ret);
 	if (ret)
 		goto done;
 	radio->security_roles[macid] = role;
@@ -2461,6 +2465,30 @@ static bool rtl_ax_can_aggregate_in_amsdu(struct ieee80211_hw *hw,
 
 #include "multi-ap.h"
 
+static int rtl_ax_join_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+	struct ieee80211_sta *sta, enum ieee80211_sta_state old, enum ieee80211_sta_state new)
+{
+	struct rtl_ax_ap *radio = rtl_ax_monitor_radio(hw);
+	bool second = vif == radio->secondary.vif;
+	int ret = rtl_ax_sta_state(hw, vif, sta, old, new);
+
+	if (vif->type != NL80211_IFTYPE_AP) return ret;
+	if (old == IEEE80211_STA_AUTH && new == IEEE80211_STA_ASSOC) {
+		unsigned int id = ((struct rtl_ax_station *)sta->drv_priv)->macid;
+
+		rtl_ax_join_record(radio, second, JOIN_ADD, ret);
+		if (!ret && id && id < ARRAY_SIZE(radio->peer_mbid) &&
+		    radio->peer_mbid[id] == second)
+			rtl_ax_join_record(radio, second, JOIN_MAPPED, 0);
+	} else if (new == IEEE80211_STA_AUTHORIZED)
+		rtl_ax_join_record(radio, second, JOIN_AUTHORIZED, ret);
+	else if (old == IEEE80211_STA_AUTHORIZED)
+		rtl_ax_join_record(radio, second, JOIN_REVOKED, ret);
+	else if (old == IEEE80211_STA_ASSOC && new == IEEE80211_STA_AUTH)
+		rtl_ax_join_record(radio, second, JOIN_REMOVE, ret);
+	return ret;
+}
+
 static const struct ieee80211_ops rtl_ax_monitor_ops = {
 	.can_aggregate_in_amsdu = rtl_ax_can_aggregate_in_amsdu,
 	.set_rts_threshold = rtl_ax_set_rts_threshold,
@@ -2483,7 +2511,7 @@ static const struct ieee80211_ops rtl_ax_monitor_ops = {
 	.sta_set_4addr = rtl_ax_sta_set_4addr,
 	.conf_tx = rtl_ax_multi_conf_tx,
 	.ampdu_action = rtl_ax_ampdu_action,
-	.sta_state = rtl_ax_sta_state,
+	.sta_state = rtl_ax_join_state,
 	.sta_notify = rtl_ax_sta_notify,
 	.release_buffered_frames_generation = rtl_ax_release_buffered,
 	.sta_rate_tbl_update = rtl_ax_sta_rate_update,
@@ -2649,6 +2677,8 @@ static int rtl_ax_monitor_receive(struct rtl_ax_ap *radio,
 	}
 	if (ieee80211_is_beacon(frame_control))
 		status->boottime_ns = ktime_get_boottime_ns();
+	if (!(status->flag & RX_FLAG_ONLY_MONITOR))
+		rtl_ax_join_rx(radio, packet);
 	rtl_ax_ps_poll(radio, packet);
 	radio->mac80211_packets++;
 	if (profile) {

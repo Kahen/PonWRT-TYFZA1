@@ -147,7 +147,11 @@ static void rtl_ax_monitor_remove_interface(struct ieee80211_hw *hw,struct ieee8
 #define cfg80211_stop_iface(w,v,f) (stops++)
 #define rtl_ax_ap_changed(hw,v,c,changes) (primary_changes++)
 #define rtl_ax_ap_conf_tx(hw,v,l,a,p) 42
-#define rtl_ax_set_key(hw,cmd,v,s,k) (++primary_keys)
+#include "join-frame.h"
+static enum rtl_ax_join_event join_event;
+static int join_rc, key_rc;
+#define rtl_ax_join_record(r,b,e,rc) do { assert(b);join_event=(e);join_rc=(rc); } while (0)
+#define rtl_ax_set_key(hw,cmd,v,s,k) (++primary_keys, key_rc)
 #include "multi-ap.h"
 static void exercise(unsigned chip){
  struct rtl_ax_ap r={.chip=chip,.port0={.interval=100},.io={.read8=read8,.read32=read32,.write8=write8,.write32=write32}};
@@ -182,17 +186,31 @@ static void exercise(unsigned chip){
  assert(rtl_ax_peer_vif(&r,9)==&a);r.peer_mbid[9]=true;assert(rtl_ax_peer_vif(&r,9)==&b);
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,NULL,NULL)==1&&!primary_keys);
  assert(!rtl_ax_multi_set_key(&hw,DISABLE_KEY,&b,NULL,NULL)&&!primary_keys);
+ key_rc=1;
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&a,NULL,NULL)==1&&primary_keys==1);
  struct ieee80211_key_conf pair={.flags=IEEE80211_KEY_FLAG_PAIRWISE},group={0};
  struct ieee80211_sta sta={.drv_priv={{.macid=3}}};
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-ENOLINK);
+ assert(join_event==JOIN_WRONG_BSS && join_rc==-ENOLINK);
+ sta.drv_priv[0].macid=0;
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-ENOLINK);
+ assert(join_event==JOIN_NO_ID && join_rc==-ENOLINK && primary_keys==1);
+ sta.drv_priv[0].macid=3;
  r.peer_mbid[3]=true;
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&group)==1&&primary_keys==1);
- assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==2&&primary_keys==2);
- assert(rtl_ax_multi_set_key(&hw,DISABLE_KEY,&b,&sta,&pair)==3&&primary_keys==3);
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==1 && primary_keys==2);
+ assert(join_event==JOIN_SW && join_rc==1);
+ key_rc=-EBUSY;
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-EBUSY && primary_keys==3);
+ assert(join_event==JOIN_KEY_ERROR && join_rc==-EBUSY);
+ key_rc=0;
+ assert(!rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair) && primary_keys==4);
+ assert(join_event==JOIN_PTK && !join_rc);
+ assert(!rtl_ax_multi_set_key(&hw,DISABLE_KEY,&b,&sta,&pair) && primary_keys==5);
  r.peer_mbid[3]=false;
  sta.drv_priv[0].macid=127;
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-ENOLINK);
+ assert(join_event==JOIN_BAD_ID && join_rc==-ENOLINK && primary_keys==5);
  assert(rtl_ax_multi_conf_tx(&hw,&a,0,0,NULL)==42&&!rtl_ax_multi_conf_tx(&hw,&b,0,0,NULL));
  beacons=0;conf->enable_beacon=false;rtl_ax_multi_bss_info_changed(&hw,&b,conf,3);
  assert(!(regs[0xc568]&2)&&beacons==1&&!primary_changes);

@@ -21,6 +21,7 @@
 #include "download.h"
 #include "transport.h"
 #include "role.h"
+#include "join-frame.h"
 #include "security.h"
 #include "rate.h"
 #include "traffic.h"
@@ -106,7 +107,15 @@ struct rtl_ax_secondary {
 	int result;
 };
 
+struct rtl_ax_join_stat {
+	u32 count, seq;
+	int result;
+};
+
 struct rtl_ax_ap {
+	spinlock_t join_lock;
+	u32 join_seq;
+	struct rtl_ax_join_stat join[2][JOIN_COUNT];
 	struct tyfza1_led led;
 	bool led_registered;
 	struct pci_dev *pdev;
@@ -2002,6 +2011,7 @@ static ssize_t radio_channel_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(radio_channel);
 
+#include "join.h"
 #include "monitor.h"
 
 static ssize_t radio_rf_start_show(struct device *dev,
@@ -2792,7 +2802,7 @@ static struct attribute *rtl_ax_attrs[] = {
 	&dev_attr_radio_pe_route.attr,
 	&dev_attr_radio_beacon.attr,
 	&dev_attr_radio_ra.attr,
-	&dev_attr_radio_state.attr, &dev_attr_radio_rx.attr, &dev_attr_radio_rx_data.attr, &dev_attr_radio_tx.attr, &dev_attr_radio_tx_pipeline.attr, &dev_attr_radio_edca.attr, &dev_attr_radio_role.attr, &dev_attr_radio_port.attr, &dev_attr_radio_bb.attr,
+	&dev_attr_radio_state.attr, &dev_attr_radio_rx.attr, &dev_attr_radio_rx_data.attr, &dev_attr_radio_tx.attr, &dev_attr_radio_tx_pipeline.attr, &dev_attr_radio_edca.attr, &dev_attr_radio_role.attr, &dev_attr_radio_join.attr, &dev_attr_radio_port.attr, &dev_attr_radio_bb.attr,
 	&dev_attr_radio_rf.attr, &dev_attr_radio_rf_bank.attr, &dev_attr_radio_rf_analog.attr,
 	&dev_attr_radio_power.attr, &dev_attr_radio_power_hardware.attr,
 	&dev_attr_radio_limits.attr, &dev_attr_radio_bb_dm.attr,
@@ -2917,6 +2927,7 @@ static int rtl_ax_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	radio->pdev = pdev;
 	mutex_init(&radio->command_mutex);
 	spin_lock_init(&radio->command_lock);
+	spin_lock_init(&radio->join_lock);
 	init_completion(&radio->command_done);
 	/* The original driver chooses the first memory BAR, not a fixed index. */
 	bar = pci_select_bars(pdev, IORESOURCE_MEM);

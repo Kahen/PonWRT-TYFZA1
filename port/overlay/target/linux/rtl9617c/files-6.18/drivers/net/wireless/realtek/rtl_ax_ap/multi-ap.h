@@ -246,6 +246,7 @@ static int rtl_ax_multi_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	struct ieee80211_vif *vif, struct ieee80211_sta *sta, struct ieee80211_key_conf *key)
 {
 	struct rtl_ax_ap *radio = rtl_ax_monitor_radio(hw);
+	int ret;
 
 	if (vif == radio->secondary.vif) {
 		struct rtl_ax_station *station = sta ? (void *)sta->drv_priv : NULL;
@@ -255,8 +256,18 @@ static int rtl_ax_multi_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		if (!station || !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
 			return cmd == SET_KEY ? 1 : 0;
 		if (!station->macid || station->macid >= RTL_AX_SECONDARY_ID ||
-		    !radio->peer_mbid[station->macid])
-			return cmd == SET_KEY ? -ENOLINK : 0;
+		    !radio->peer_mbid[station->macid]) {
+			if (cmd != SET_KEY) return 0;
+			rtl_ax_join_record(radio, true, !station->macid ? JOIN_NO_ID :
+				station->macid >= RTL_AX_SECONDARY_ID ? JOIN_BAD_ID :
+				JOIN_WRONG_BSS, -ENOLINK);
+			return -ENOLINK;
+		}
 	}
-	return rtl_ax_set_key(hw, cmd, vif, sta, key);
+	ret = rtl_ax_set_key(hw, cmd, vif, sta, key);
+	if (cmd == SET_KEY && vif->type == NL80211_IFTYPE_AP && sta &&
+	    (key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+		rtl_ax_join_record(radio, vif == radio->secondary.vif,
+			!ret ? JOIN_PTK : ret == 1 ? JOIN_SW : JOIN_KEY_ERROR, ret);
+	return ret;
 }

@@ -33,6 +33,7 @@ def function(source, name):
 
 
 code = r'''
+#define rtl_ax_join_tx(...) ((void)0) /* exercised by test_radio_join.py */
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>

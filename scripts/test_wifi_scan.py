@@ -134,6 +134,7 @@ int main(void) {
 '''
 
 rx_model = r'''
+#define rtl_ax_join_rx(...) ((void)0) /* exercised by test_radio_join.py */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
