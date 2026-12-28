@@ -57,6 +57,7 @@ static int ieee80211_start_tx_ba_session(struct ieee80211_sta *sta,unsigned tid,
 { (void)sta;(void)tid;(void)timeout;assert(0);return 0; }
 static u32 rtl_ax_tx_ni_activity(int tx,unsigned macid,unsigned tid){(void)tx;(void)macid;(void)tid;return 0;}
 struct rtl_ax_ap {
+ bool peer_mbid[128];
  struct ieee80211_hw *hw;
  struct {unsigned macid,tid,cam;bool valid,deleting;}rx_ba[128*8];
  unsigned rx_ba_stopped;int rx_ba_result,tx,rx;

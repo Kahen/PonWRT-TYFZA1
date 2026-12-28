@@ -109,7 +109,9 @@ struct wireless_dev {struct net_device *netdev;int iftype;bool use_4addr;};struc
 struct rtl_ax_tx {int lock;bool running,pe_active,peer_offloaded[128],peer_authorized[128];unsigned occupied,ni_reports,ni_failed;
  struct {void *memory;}pe;void *rx,*pdev;
  struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;unsigned cpu,route_macid,route_tim[128];struct net_device *route_dev;struct work_struct ps_work;}ni;};
-struct rtl_ax_ap {struct rtl_ax_tx *tx;struct ieee80211_hw *hw;struct ieee80211_vif *ap_vif,*sta_vif;bool sta_associated,sta_4addr;int scan_offload_result;
+struct rtl_ax_ap {
+ bool peer_mbid[128];struct {bool started;struct ieee80211_vif *vif;} secondary;
+ struct rtl_ax_tx *tx;struct ieee80211_hw *hw;struct ieee80211_vif *ap_vif,*sta_vif;bool sta_associated,sta_4addr;int scan_offload_result;
  struct wiphy_work offload_work;struct wiphy_delayed_work cleanup_work;bool scanning,ap_started,monitor_started,offload_retry,peer_authorized[128];
  struct rtl_ax_security_role {unsigned valid,tx_keyid,cam[6];}security_roles[128];struct {unsigned aggregation[16],stopping,flushing,short_wd_window;u8 address[6];bool short_wd;}tx_ba[128];
  unsigned security_unlink[128];bool ra_registered[128];
@@ -183,6 +185,11 @@ int main(void){
   tx.peer_authorized[1]=radio.peer_authorized[1]=true;radio.tx_ba[1].aggregation[0]=64;radio.security_roles[1].valid=1;
   /* Another authorized peer still has an old TX template after rekey. */
   tx.peer_authorized[2]=true;put_unaligned_le32(1<<16,memory+0xd000+2*32+16);
+  if(!client){
+   radio.peer_mbid[1]=true;rtl_ax_offload_work(&wiphy,&radio.offload_work);
+   assert(!tx.ni.route_peers[1]&&!get_unaligned_le32(memory+0x11a04));
+   radio.peer_mbid[1]=false;
+  }
   if(client){
    radio.scanning=true;rtl_ax_offload_work(&wiphy,&radio.offload_work);
    assert(!tx.ni.route_peers[1]&&!get_unaligned_le32(memory+0x11a04));radio.scanning=false;
@@ -283,6 +290,10 @@ code += function(ni, 'ni_runtime_pause') + function(ni, 'rtl_ax_tx_ni_route') + 
 code += function(tx, 'rtl_ax_tx_ni_activity') + function(tx, 'rtl_ax_tx_peer_authorized')
 if 'bool rtl_ax_tx_peer_security(' in tx:
     code += function(tx, 'rtl_ax_tx_peer_security')
+if 'rtl_ax_peer_vif(' in monitor:
+    role = read('wireless/realtek/rtl_ax_ap/role.h')
+    code += role[role.index('static inline void rtl_ax_secondary_cmac'):role.index('static inline void rtl_ax_role_unpause')]
+    code += function(monitor, 'rtl_ax_peer_vif')
 code += function(monitor, 'rtl_ax_offload_ready') + function(monitor, 'rtl_ax_ba_cmac') + function(monitor, 'rtl_ax_tx_ba_finish')
 action = function(monitor, 'rtl_ax_ampdu_action')
 prefix = action[:action.index('\tswitch (params->action)')]

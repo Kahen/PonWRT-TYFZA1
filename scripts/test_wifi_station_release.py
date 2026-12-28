@@ -74,7 +74,9 @@ struct wiphy_delayed_work {struct wiphy_work work;};
 struct ieee80211_vif {u8 addr[6];int type;bool use_4addr;struct {unsigned aid;} cfg;};
 struct ieee80211_sta {struct rtl_ax_station drv_priv[1];u8 addr[6];unsigned int aid;};
 struct rtl_ax_tx {bool pending[128][17];};
-struct rtl_ax_ap {unsigned traffic_peer;
+struct rtl_ax_ap {
+ bool peer_mbid[128];struct {bool started;struct ieee80211_vif *vif;} secondary;
+ unsigned traffic_peer;
  struct rtl_ax_tx *tx;struct ieee80211_vif *ap_vif,*sta_vif;int rx;bool sta_role,sta_associated,sta_4addr,peer_authorized[128],ra_registered[128],offload_retry;unsigned long ra_pending[2],security_aborting[2];u8 security_unlink[128];void *security_keys[128];struct wiphy_work offload_work;unsigned keys_aborted;unsigned int chip;bool monitor_started;
  unsigned long station_ids[2],security_ids[2],security_deleting[2],preload_peers[2];
  struct {u8 self[6],peer[6];u16 aid;bool pending,client,mesh;} retired_stations[128];
@@ -231,6 +233,7 @@ int main(void){
  puts("STA/BA lifetime: delayed RPQ gates completion and MACID reuse; firmware failures retry after STA free; 100 RX BA restarts reuse one slot");
 }
 '''
+common += source[source.index('static struct ieee80211_vif *rtl_ax_peer_vif('):source.index('static void rtl_ax_offload_work(')]
 names = ('rtl_ax_drop_station', 'rtl_ax_rx_ba_remove', 'rtl_ax_station_release',
          'rtl_ax_monitor_add_interface', 'rtl_ax_ba_cmac', 'rtl_ax_tx_ba_finish', 'rtl_ax_security_cleanup', 'rtl_ax_cleanup_work', 'rtl_ax_station_remove', 'rtl_ax_ampdu_action')
 with tempfile.TemporaryDirectory(prefix='wifi-sta-release-', dir=root / 'artifacts') as directory:

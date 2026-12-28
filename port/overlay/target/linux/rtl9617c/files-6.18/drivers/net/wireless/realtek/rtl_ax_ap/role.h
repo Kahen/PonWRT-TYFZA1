@@ -190,6 +190,22 @@ static inline void rtl_ax_peer_cam(unsigned char out[60], unsigned int macid,
 	memcpy(out + 54, self, 6);
 }
 
+/* Port 0, MBID 1. The two BSSID CAM entries are distinct from
+ * the per-MACID address CAM entries. CCTL V1 has data and mask halves. */
+#define RTL_AX_SECONDARY_ID 127
+
+static inline void rtl_ax_secondary_cam(u8 cam[60])
+{
+	cam[12] = 1; /* ADDR_CAM_W3_BSSID_CAM_IDX */
+	cam[48] = 1; /* ADDR_CAM_W12_BSSID_IDX */
+}
+
+static inline void rtl_ax_secondary_cmac(u8 cmac[68])
+{
+	cmac[20] = (cmac[20] & 0x0f) | 0x10;
+	cmac[52] |= 0xf0;
+}
+
 static inline void rtl_ax_role_unpause(unsigned char out[32], unsigned int macid)
 {
 	memset(out, 0, 32);

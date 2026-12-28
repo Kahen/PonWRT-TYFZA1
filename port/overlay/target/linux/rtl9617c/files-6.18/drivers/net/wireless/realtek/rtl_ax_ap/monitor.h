@@ -253,7 +253,8 @@ static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid);
 static void rtl_ax_update_vif_offload(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
 	/* The client shortcut implements three-address routed operation. */
-	if (vif->type == NL80211_IFTYPE_STATION && ieee80211_vif_to_wdev(vif)->use_4addr)
+	if (vif == READ_ONCE(rtl_ax_monitor_radio(hw)->secondary.vif) ||
+	    (vif->type == NL80211_IFTYPE_STATION && ieee80211_vif_to_wdev(vif)->use_4addr))
 		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
 }
 
@@ -307,7 +308,8 @@ static int rtl_ax_ap_template(struct ieee80211_hw *hw, struct ieee80211_vif *vif
 		return -ENOMEM;
 	if (conf->basic_rates)
 		rate = radio->rates[__ffs(conf->basic_rates)].hw_value;
-	ret = rtl_ax_beacon_update(radio, skb->data, skb->len, offsets.tim_offset, rate);
+	ret = rtl_ax_beacon_update(radio, skb->data, skb->len, offsets.tim_offset, rate,
+				  vif == radio->secondary.vif);
 	dev_kfree_skb(skb);
 	return ret;
 }
@@ -409,6 +411,13 @@ static int rtl_ax_ap_start(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	return ret;
 }
 
+static struct ieee80211_vif *rtl_ax_peer_vif(struct rtl_ax_ap *radio, unsigned int macid)
+{
+	if (radio->peer_mbid[macid])
+		return radio->secondary.started ? radio->secondary.vif : NULL;
+	return radio->sta_vif ? radio->sta_vif : radio->ap_vif;
+}
+
 static void rtl_ax_offload_work(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct rtl_ax_ap *radio = container_of(work, struct rtl_ax_ap, offload_work);
@@ -430,6 +439,8 @@ static void rtl_ax_offload_work(struct wiphy *wiphy, struct wiphy_work *work)
 	for (macid = 1; macid < 128; macid++) {
 		int ret;
 		struct rtl_ax_security_role *role = &radio->security_roles[macid];
+		/* The PE mailbox holds only the primary AP address. */
+		if (radio->peer_mbid[macid]) continue;
 		/* NI bypasses wake_tx_queue. Only new NI traffic can request BA. */
 		if (radio->peer_authorized[macid]) {
 			struct ieee80211_sta *sta;
@@ -504,6 +515,11 @@ static void rtl_ax_tim_work(struct wiphy *wiphy, struct wiphy_work *work)
 	radio->ap_result = rtl_ax_ap_template(radio->hw, radio->ap_vif, &radio->ap_vif->bss_conf);
 	if (!radio->ap_result)
 		radio->tim_updates++;
+	if (radio->secondary.started) {
+		struct ieee80211_vif *vif = radio->secondary.vif;
+
+		radio->secondary.result = rtl_ax_ap_template(radio->hw, vif, &vif->bss_conf);
+	}
 }
 
 static int rtl_ax_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta, bool set)
@@ -842,8 +858,14 @@ static int rtl_ax_station_release(struct rtl_ax_ap *radio, unsigned int macid)
 			radio->retired_stations[macid].peer, radio->retired_stations[macid].aid, false, false);
 	else rtl_ax_peer_cam(cam, macid, radio->retired_stations[macid].self,
 		radio->retired_stations[macid].peer, radio->retired_stations[macid].aid, false);
+	if (radio->peer_mbid[macid]) {
+		rtl_ax_secondary_cam(cam);
+		if (!radio->secondary.started)
+			cam[52] &= ~1;
+	}
 	ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 6, 0, cam, sizeof(cam), true);
 	if (!ret) {
+		radio->peer_mbid[macid] = false;
 		radio->ra_registered[macid] = false;
 		if (radio->traffic_peer == macid) radio->traffic_peer = 0;
 		clear_bit(macid, radio->ra_pending);
@@ -894,6 +916,8 @@ static void rtl_ax_ba_cmac(struct rtl_ax_ap *radio, u8 cmac[68],
 	}
 	rtl_ax_station_cmac_connected(cmac, macid, radio->chip == RTL_AX_8852C,
 		short_wd ? tid0 : aggregate);
+	if (radio->peer_mbid[macid])
+		rtl_ax_secondary_cmac(cmac);
 	if (radio->sta_vif) rtl_ax_station_cmac_client(cmac);
 	/* Keep firmware RA and the negotiated HE packet-extension padding. */
 	rtl_ax_store32(cmac + 60, rtl_ax_ap_read32(cmac + 60) & ~0xffU);
@@ -934,8 +958,12 @@ static int rtl_ax_tx_ba_finish(struct rtl_ax_ap *radio, unsigned int macid, unsi
 		radio->tx_ba[macid].short_wd_window = 0;
 	radio->tx_ba[macid].stopping &= ~BIT(tid);
 	radio->tx_ba[macid].flushing &= ~BIT(tid);
-	if (!flush)
-		ieee80211_stop_tx_ba_cb_irqsafe(radio->sta_vif ? radio->sta_vif : radio->ap_vif, radio->tx_ba[macid].address, tid);
+	if (!flush) {
+		struct ieee80211_vif *vif = rtl_ax_peer_vif(radio, macid);
+
+		if (vif)
+			ieee80211_stop_tx_ba_cb_irqsafe(vif, radio->tx_ba[macid].address, tid);
+	}
 	rtl_ax_offload_ready(radio);
 	return 0;
 }
@@ -1098,11 +1126,22 @@ static int rtl_ax_station_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif
 	struct rtl_ax_station *station = (void *)sta->drv_priv;
 	u8 unpause[32], command[4], cam[60];
 	bool client = vif->type == NL80211_IFTYPE_STATION;
-	unsigned int id = client ? RTL_AX_CLIENT_MACID : find_next_zero_bit(radio->station_ids, 128, 1);
+	unsigned int limit = vif->type == NL80211_IFTYPE_AP ? RTL_AX_SECONDARY_ID : 128;
+	unsigned int id = client ? RTL_AX_CLIENT_MACID : find_next_zero_bit(radio->station_ids, limit, 1);
 	int ret;
 
-	if (id == 128)
+	if (id >= limit)
 		return -ENOSPC;
+	if (vif == radio->secondary.vif && !radio->secondary.started)
+		return -ENETDOWN;
+	/* The PE and RPQ lookup are keyed by peer address alone. */
+	if (vif->type == NL80211_IFTYPE_AP && radio->secondary.vif) {
+		unsigned int i;
+
+		for_each_set_bit(i, radio->station_ids, RTL_AX_SECONDARY_ID)
+			if (ether_addr_equal(radio->tx_ba[i].address, sta->addr))
+				return -EBUSY;
+	}
 	if (client) {
 		ret = rtl_ax_client_prepare(radio, vif);
 		if (ret) return ret;
@@ -1117,6 +1156,7 @@ static int rtl_ax_station_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif
 	if (ret)
 		return ret;
 connected:
+	radio->peer_mbid[id] = vif == radio->secondary.vif;
 	station->macid = id;
 	station->mesh = vif->type == NL80211_IFTYPE_MESH_POINT;
 	__set_bit(id, radio->station_ids);
@@ -1125,6 +1165,8 @@ connected:
 	ether_addr_copy(radio->tx_ba[id].address, sta->addr);
 	if (client) rtl_ax_client_cam(cam, id, vif->addr, sta->addr, vif->cfg.aid, true, true);
 	else rtl_ax_peer_cam(cam, id, vif->addr, sta->addr, 0, true);
+	if (radio->peer_mbid[id])
+		rtl_ax_secondary_cam(cam);
 	if (sta->deflink.he_cap.has_he) rtl_ax_store32(cam + 32, id | BIT(14));
 	ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 6, 0, cam, sizeof(cam), true);
 	if (ret)
@@ -1145,6 +1187,8 @@ connected:
 	if (client) radio->sta_join = rtl_ax_ap_read32(command);
 	if (client) rtl_ax_client_cam(cam, id, vif->addr, sta->addr, vif->cfg.aid, true, true);
 	else rtl_ax_peer_cam(cam, id, vif->addr, sta->addr, sta->aid, true);
+	if (radio->peer_mbid[id])
+		rtl_ax_secondary_cam(cam);
 	if (sta->deflink.he_cap.has_he) rtl_ax_store32(cam + 32, id | BIT(14));
 	ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 6, 0, cam, sizeof(cam), true);
 	if (ret)
@@ -1485,6 +1529,14 @@ static void rtl_ax_monitor_tx(struct ieee80211_hw *hw,
 	if (!injected_rate)
 		rate = rtl_ax_tx_basic_rate(radio, control->sta, info);
 
+	if (info->control.vif && info->control.vif == READ_ONCE(radio->secondary.vif)) {
+		if (!READ_ONCE(radio->secondary.started)) {
+			ieee80211_free_txskb(hw, skb);
+			return;
+		}
+		if (!macid)
+			macid = RTL_AX_SECONDARY_ID;
+	}
 	if (!macid && radio->sta_role) macid = RTL_AX_CLIENT_MACID;
 	if (skb->len >= (encap ? ETH_HLEN : ieee80211_is_back_req(header->frame_control) ? sizeof(struct ieee80211_bar) : 24) && skb->len <= 0x3fff &&
 	    (encap || ieee80211_is_mgmt(header->frame_control) || ieee80211_is_data(header->frame_control) ||
@@ -1753,6 +1805,7 @@ unlock:
 static int rtl_ax_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct net_device *netdev, enum tc_setup_type type, void *data)
 {
+	if (vif == READ_ONCE(rtl_ax_monitor_radio(hw)->secondary.vif)) return -EOPNOTSUPP;
 	if (vif->type != NL80211_IFTYPE_AP && vif->type != NL80211_IFTYPE_STATION) return -EOPNOTSUPP;
 	return rtl9617c_wifi_setup_tc(netdev, type, data);
 }
@@ -1880,6 +1933,7 @@ static int rtl_ax_net_fill_forward_path(struct ieee80211_hw *hw,
 	struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 	struct net_device_path_ctx *ctx, struct net_device_path *path)
 {
+	if (vif == READ_ONCE(rtl_ax_monitor_radio(hw)->secondary.vif)) return -EOPNOTSUPP;
 	if (vif->type != NL80211_IFTYPE_AP && vif->type != NL80211_IFTYPE_STATION) return -EOPNOTSUPP;
 	path->type = DEV_PATH_ETHERNET;
 	path->dev = ctx->dev;
@@ -1946,8 +2000,10 @@ static void rtl_ax_ra_update_work(struct wiphy *wiphy, struct wiphy_work *work)
 		unsigned long flags;
 
 		if (!test_and_clear_bit(id, radio->ra_pending) || !radio->ra_registered[id]) continue;
+		struct ieee80211_vif *vif = rtl_ax_peer_vif(radio, id);
+
 		rcu_read_lock();
-		sta = ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, radio->sta_vif ? radio->sta_vif->addr : radio->ap_vif->addr);
+		sta = vif ? ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, vif->addr) : NULL;
 		configured = sta && rtl_ax_ra_peer(radio, sta, id, command, &rate, &caps, true);
 		if (configured)
 			bfee = rtl_ax_bfee_params(radio, sta);
@@ -2024,8 +2080,10 @@ static void rtl_ax_traffic_update(struct rtl_ax_ap *radio)
 			best = id;
 		}
 		p->rate = (feedback[5] & 3) << 7 | (feedback[4] & 127);
+		struct ieee80211_vif *vif = rtl_ax_peer_vif(radio, id);
+
 		rcu_read_lock();
-		sta = ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, radio->ap_vif->addr);
+		sta = vif ? ieee80211_find_sta_by_ifaddr(radio->hw, radio->tx_ba[id].address, vif->addr) : NULL;
 		if (sta) {
 			p->bandwidth = min_t(u8, radio->channel.bandwidth, sta->deflink.bandwidth);
 			p->nss = sta->deflink.smps_mode == IEEE80211_SMPS_STATIC ? 1 : sta->deflink.rx_nss;
@@ -2403,6 +2461,8 @@ static bool rtl_ax_can_aggregate_in_amsdu(struct ieee80211_hw *hw,
 	return short_wd;
 }
 
+#include "multi-ap.h"
+
 static const struct ieee80211_ops rtl_ax_monitor_ops = {
 	.can_aggregate_in_amsdu = rtl_ax_can_aggregate_in_amsdu,
 	.set_rts_threshold = rtl_ax_set_rts_threshold,
@@ -2416,14 +2476,14 @@ static const struct ieee80211_ops rtl_ax_monitor_ops = {
 	.get_txpower = rtl_ax_monitor_get_txpower,
 	.get_tsf = rtl_ax_get_tsf,
 	.offset_tsf = rtl_ax_offset_tsf,
-	.add_interface = rtl_ax_monitor_add_interface,
-	.remove_interface = rtl_ax_monitor_remove_interface,
-	.start_ap = rtl_ax_ap_start,
-	.stop_ap = rtl_ax_ap_stop,
-	.bss_info_changed = rtl_ax_ap_changed,
+	.add_interface = rtl_ax_multi_add_interface,
+	.remove_interface = rtl_ax_multi_remove_interface,
+	.start_ap = rtl_ax_multi_start_ap,
+	.stop_ap = rtl_ax_multi_stop_ap,
+	.bss_info_changed = rtl_ax_multi_bss_info_changed,
 	.update_vif_offload = rtl_ax_update_vif_offload,
 	.sta_set_4addr = rtl_ax_sta_set_4addr,
-	.conf_tx = rtl_ax_ap_conf_tx,
+	.conf_tx = rtl_ax_multi_conf_tx,
 	.ampdu_action = rtl_ax_ampdu_action,
 	.sta_state = rtl_ax_sta_state,
 	.sta_notify = rtl_ax_sta_notify,
@@ -2432,7 +2492,7 @@ static const struct ieee80211_ops rtl_ax_monitor_ops = {
 	.link_sta_rc_update = rtl_ax_link_sta_rc_update,
 	.sta_statistics = rtl_ax_sta_statistics,
 	.get_expected_throughput = rtl_ax_get_expected_throughput,
-	.set_key = rtl_ax_set_key,
+	.set_key = rtl_ax_multi_set_key,
 	.get_key_seq = rtl_ax_get_key_seq,
 	.set_tim = rtl_ax_set_tim,
 	.configure_filter = rtl_ax_monitor_filter,
@@ -2675,13 +2735,19 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	static const struct ieee80211_iface_limit ap_limit = {
 		.max = 1, .types = BIT(NL80211_IFTYPE_AP) | BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_MESH_POINT),
 	};
-	static const struct ieee80211_iface_combination dfs_combination = {
+	static const struct ieee80211_iface_limit multi_ap = {
+		.max = 2, .types = BIT(NL80211_IFTYPE_AP),
+	};
+	static const struct ieee80211_iface_combination combinations[] = {{
+		.limits = &multi_ap, .n_limits = 1, .max_interfaces = 2,
+		.num_different_channels = 1,
+	}, {
 		.limits = &ap_limit, .n_limits = 1, .max_interfaces = 1,
 		.num_different_channels = 1,
 		.radar_detect_widths = BIT(NL80211_CHAN_WIDTH_20_NOHT) | BIT(NL80211_CHAN_WIDTH_20) |
 			BIT(NL80211_CHAN_WIDTH_40) | BIT(NL80211_CHAN_WIDTH_80) | BIT(NL80211_CHAN_WIDTH_160),
 		.radar_detect_regions = BIT(NL80211_DFS_FCC) | BIT(NL80211_DFS_ETSI) | BIT(NL80211_DFS_JP),
-	};
+	}};
 	static const u16 rates[] = { 10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540 };
 	/* Exact rtw_5ghz_a_channels entries; cfg80211 applies the country rules. */
 	static const u8 channels_5g[] = {
@@ -2741,10 +2807,14 @@ static int rtl_ax_monitor_register(struct rtl_ax_ap *radio)
 	hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_AP_VLAN) | BIT(NL80211_IFTYPE_MONITOR) | BIT(NL80211_IFTYPE_AP) |
 		BIT(NL80211_IFTYPE_MESH_POINT) | BIT(NL80211_IFTYPE_STATION);
-	if (radio->chip == RTL_AX_8852C) {
-		hw->wiphy->iface_combinations = &dfs_combination;
-		hw->wiphy->n_iface_combinations = 1;
-	}
+	hw->wiphy->iface_combinations = combinations;
+	hw->wiphy->n_iface_combinations = radio->chip == RTL_AX_8852C ? ARRAY_SIZE(combinations) : 1;
+	ether_addr_copy(radio->ap_addresses[0].addr, hw->wiphy->perm_addr);
+	ether_addr_copy(radio->ap_addresses[1].addr, hw->wiphy->perm_addr);
+	/* Match OpenWrt hostap/common.uc's locally administered second address. */
+	radio->ap_addresses[1].addr[0] ^= (hw->wiphy->perm_addr[0] & 2) ? 4 : 2;
+	hw->wiphy->addresses = radio->ap_addresses;
+	hw->wiphy->n_addresses = ARRAY_SIZE(radio->ap_addresses);
 	hw->wiphy->available_antennas_rx = 3;
 	for (i = 0; i < channels; i++) {
 		radio->channels[i].band = band;

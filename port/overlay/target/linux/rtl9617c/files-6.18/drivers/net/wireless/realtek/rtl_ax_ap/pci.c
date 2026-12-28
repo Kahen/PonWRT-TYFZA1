@@ -97,6 +97,15 @@ MODULE_PARM_DESC(hw_rts_time, "Original hardware RTS time threshold in microseco
 MODULE_PARM_DESC(hw_rts_length, "Original hardware RTS length threshold in bytes");
 MODULE_PARM_DESC(dfs_region, "Original DFS region0=regulatory domain,1=FCC,2=MKK,3=ETSI,4=KCC");
 
+struct rtl_ax_secondary {
+	struct ieee80211_vif *vif;
+	u8 address[ETH_ALEN];
+	bool role, cam, configured, started;
+	u8 dtim;
+	u32 control, drop;
+	int result;
+};
+
 struct rtl_ax_ap {
 	struct tyfza1_led led;
 	bool led_registered;
@@ -150,6 +159,9 @@ struct rtl_ax_ap {
 	struct ieee80211_rate rates[12];
 	bool monitor_started;
 	struct ieee80211_vif *ap_vif;
+	struct rtl_ax_secondary secondary;
+	struct mac_address ap_addresses[2];
+	bool peer_mbid[128];
 	struct ieee80211_vif *sta_vif;
 	bool sta_role, sta_associated, sta_4addr;
 	u32 sta_join;
@@ -679,6 +691,8 @@ static int rtl_ax_station_tables(struct rtl_ax_ap *radio, unsigned int macid)
 	int ret;
 
 	rtl_ax_station_cmac(cmac, macid);
+	if (radio->peer_mbid[macid])
+		rtl_ax_secondary_cmac(cmac);
 	ret = rtl_ax_command(radio, RTL_AX_H2C_DATA, 1, 5, 2, cmac, sizeof(cmac), true);
 	if (ret)
 		return ret;
@@ -694,6 +708,8 @@ static int rtl_ax_station_connected_table(struct rtl_ax_ap *radio, unsigned int 
 	u8 cmac[68];
 
 	rtl_ax_station_cmac_connected(cmac, macid, radio->chip == RTL_AX_8852C, 0);
+	if (radio->peer_mbid[macid])
+		rtl_ax_secondary_cmac(cmac);
 	if (radio->sta_vif) rtl_ax_station_cmac_client(cmac);
 	if (sta->deflink.he_cap.has_he)
 		rtl_ax_station_cmac_he(cmac, rtl_ax_he_padding(sta->deflink.he_cap.he_cap_elem.phy_cap_info,
@@ -777,7 +793,7 @@ static int rtl_ax_rfk_notify_locked(struct rtl_ax_ap *radio)
 }
 
 static int rtl_ax_beacon_update(struct rtl_ax_ap *radio, const u8 *frame,
-	unsigned int bytes, unsigned int tim, unsigned int rate)
+	unsigned int bytes, unsigned int tim, unsigned int rate, bool secondary)
 {
 	u8 *packet;
 	int ret;
@@ -788,10 +804,14 @@ static int rtl_ax_beacon_update(struct rtl_ax_ap *radio, const u8 *frame,
 	if (!packet)
 		return -ENOMEM;
 	rtl_ax_beacon_header(packet, tim - 24, rate, beacon_tx_ant);
+	if (secondary) {
+		packet[1] = 1; /* BCN_UPD_W0_MBSSID */
+		packet[4] = RTL_AX_SECONDARY_ID; /* BCN_UPD_W1_MACID */
+	}
 	memcpy(packet + 16, frame, bytes);
 	ret = rtl_ax_command(radio, RTL_AX_H2C_LONG_DATA, 1, 5, 16,
 			     packet, bytes + 16, false);
-	if (!ret) {
+	if (!ret && !secondary) {
 		radio->beacon_bytes = bytes;
 		memcpy(radio->beacon_header, packet, 16);
 	}
@@ -2577,8 +2597,10 @@ static ssize_t radio_pe_route_store(struct device *dev,
 	unsigned int macid;
 	int ret = kstrtouint(buffer, 0, &macid);
 
-	if (!radio->ap_vif) return -ENODEV;
+	if (ret) return ret;
 	wiphy_lock(radio->hw->wiphy);
+	if (!radio->ap_vif) ret = -ENODEV;
+	else if (macid >= RTL_AX_SECONDARY_ID || radio->peer_mbid[macid]) ret = -EOPNOTSUPP;
 	if (!ret) ret = rtl_ax_tx_ni_route(radio->tx, ieee80211_vif_to_wdev(radio->ap_vif)->netdev, macid);
 	wiphy_unlock(radio->hw->wiphy);
 	return ret ? ret : count;
@@ -2595,7 +2617,10 @@ static ssize_t radio_role_show(struct device *dev,
 		radio->role_stage, radio->role_result, radio->receive_acks, radio->done_acks, radio->unmatched_acks);
 	for (i = 0; i < sizeof(radio->role_cam); i++)
 		bytes += sysfs_emit_at(buffer, bytes, "%02x", radio->role_cam[i]);
-	return bytes + sysfs_emit_at(buffer, bytes, "\n");
+	return bytes + sysfs_emit_at(buffer, bytes,
+		"\nsecondary_started=%u role=%u cam=%u result=%d\n",
+		READ_ONCE(radio->secondary.started), READ_ONCE(radio->secondary.role),
+		READ_ONCE(radio->secondary.cam), READ_ONCE(radio->secondary.result));
 }
 static DEVICE_ATTR_RO(radio_role);
 static ssize_t radio_pn_show(struct device *dev,

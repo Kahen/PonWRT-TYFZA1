@@ -2,7 +2,7 @@ name: Build TYFZA1 firmware
 
 on:
   push:
-    branches: ['codex/tyfza1-pppoe-fullcone']
+    branches: ['codex/tyfza1-pppoe-fullcone', 'codex/tyfza1-rc3-multi-ssid']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -135,6 +135,13 @@ jobs:
           python3 scripts/test_lan_link_mode.py
           cc -Wall -Wextra -Werror -Iport/overlay/target/linux/rtl9617c/files-6.18/drivers/net/ethernet/realtek scripts/test_pon_deepq.c -o "$RUNNER_TEMP/test-dq"
           "$RUNNER_TEMP/test-dq"
+      - name: Verify concurrent AP lifecycle and hardware offload boundaries
+        run: |
+          mkdir -p artifacts logs
+          python3 scripts/test_radio_multi_ap.py
+          python3 scripts/test_wifi_notifier.py
+          python3 scripts/test_wifi_offload_transaction.py
+          python3 scripts/test_wifi_station_release.py
       - name: Verify storage migration
         run: |
           python3 scripts/test_ubi_storage.py

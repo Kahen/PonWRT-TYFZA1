@@ -30,6 +30,7 @@ jobs:
           python3 scripts/test_itu_pppoe_datapath.py
           python3 scripts/test_sta_client_lifecycle.py
           python3 scripts/test_radio_mesh.py
+          python3 scripts/test_radio_multi_ap.py
           python3 scripts/test_sta_beacon.py
           python3 scripts/test_sta_scan_offload.py
           python3 scripts/test_wifi_station_release.py

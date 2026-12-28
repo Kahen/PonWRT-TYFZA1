@@ -1,0 +1,17 @@
+--- a/package/network/services/hostapd/files/hostapd.uc
++++ b/package/network/services/hostapd/files/hostapd.uc
+@@ -831,6 +831,14 @@
+ 		} else {
+ 			prev = bss_find_existing(config.bss[i], old_config, prev_bss_hash);
+ 		}
++		// rtl_ax_ap's first AP owns port 0 and the PE transmitter address.
++		// Renaming an active secondary cannot promote it to that role.
++		// Recreate only this radio if its primary would be replaced.
++		if (!i && (length(old_config.bss) > 1 || length(config.bss) > 1) &&
++		    (prev != 0 || old_config.bss[0].force_reload) &&
++		    access(`/sys/class/ieee80211/${phy}/device/radio_role`))
++			return false;
++
+ 		if (prev < 0)
+ 			continue;
+ 

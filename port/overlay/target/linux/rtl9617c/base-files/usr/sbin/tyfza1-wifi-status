@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Read-only topology. Do not print SSIDs, station addresses or key material.
+set -eu
+for role in /sys/class/ieee80211/*/device/radio_role; do
+	[ -r "$role" ] || continue
+	phy=${role%/device/radio_role}
+	awk -v phy="${phy##*/}" '/^secondary_started=/ {print phy, $0}' "$role"
+done
+iw dev | awk '
+	/^phy#/ {phy=$1; sub("#", "", phy)}
+	$1 == "Interface" {iface=$2; ap=0}
+	$1 == "type" {ap=($2 == "AP")}
+	$1 == "channel" && ap {print phy, iface, $2}
+' | while read -r phy iface channel; do
+	master=$(readlink "/sys/class/net/$iface/master" || true)
+	bridge=${master##*/}
+	ports=
+	if [ -n "$bridge" ]; then
+		for entry in /sys/class/net/"$bridge"/brif/lan[1-4]; do
+			[ -e "$entry" ] || continue
+			ports="${ports:+$ports,}${entry##*/}"
+		done
+	fi
+	count=$(iw dev "$iface" station dump | awk '$1 == "authorized:" && $2 == "yes" {n++} END {print n+0}')
+	printf '%s %s channel=%s bridge=%s direct_lan_ports=%s authorized=%s\n' \
+		"$phy" "$iface" "$channel" "${bridge:--}" "${ports:--}" "$count"
+done

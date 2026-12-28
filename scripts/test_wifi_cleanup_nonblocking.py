@@ -76,6 +76,10 @@ for name in ('rtl_ax_tx_pe_pending', 'rtl_ax_tx_key_pending', 'rtl_ax_tx_waiters
              'rtl_ax_tx_flush_key', 'rtl_ax_tx_station_pending', 'rtl_ax_tx_wait_station'):
     code += function(tx, name)
 code += function(monitor, 'rtl_ax_drop_station')
+if 'rtl_ax_peer_vif(' in monitor:
+    role = read('role.h')
+    code += role[role.index('static inline void rtl_ax_secondary_cmac'):role.index('static inline void rtl_ax_role_unpause')]
+    code += monitor[monitor.index('static struct ieee80211_vif *rtl_ax_peer_vif('):monitor.index('static void rtl_ax_offload_work(')]
 if 'static void rtl_ax_ba_cmac(' in monitor:
     code += function(monitor, 'rtl_ax_ba_cmac')
 code += function(monitor, 'rtl_ax_tx_ba_finish')

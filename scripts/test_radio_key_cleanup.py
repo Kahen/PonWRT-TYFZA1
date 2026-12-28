@@ -51,7 +51,9 @@ struct ieee80211_sta {struct rtl_ax_station drv_priv[1];};
 #define NL80211_IFTYPE_MESH_POINT 7
 #define RTL_AX_CLIENT_MACID 1
 struct ieee80211_vif {int type;};
-struct rtl_ax_ap {unsigned traffic_peer;struct rtl_ax_security_role security_roles[128];
+struct rtl_ax_ap {
+ bool peer_mbid[128];struct {bool started;struct ieee80211_vif *vif;} secondary;
+ unsigned traffic_peer;struct rtl_ax_security_role security_roles[128];
  struct ieee80211_key_conf *security_keys[128];
  bool sta_role,sta_associated;int io;
  bool security_ids[128],security_deleting[128],security_aborting[128];u8 security_unlink[128];
@@ -132,6 +134,7 @@ static struct ieee80211_key_conf new_key(unsigned idx,bool pairwise){
 role=(driver/'role.h').read_text()
 a=role.index('static inline void rtl_ax_station_preload');b=role.index('static inline ',a+1)
 common += role[a:b]
+common += role[role.index('static inline void rtl_ax_secondary_cam'):role.index('static inline void rtl_ax_secondary_cmac')]
 
 reproduce = r'''
 int main(void){

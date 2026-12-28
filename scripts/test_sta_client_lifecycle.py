@@ -14,7 +14,9 @@ ops = monitor.split('static const struct ieee80211_ops rtl_ax_monitor_ops = {', 
 callbacks = set(re.findall(r'\.(\w+)\s*=', ops))
 assert ('link_info_changed' in callbacks) == ('vif_cfg_changed' in callbacks)
 assert not {'link_info_changed', 'bss_info_changed'} <= callbacks
-assert re.search(r'\.bss_info_changed\s*=\s*rtl_ax_ap_changed', ops)
+assert re.search(r'\.bss_info_changed\s*=\s*rtl_ax_multi_bss_info_changed', ops)
+multi = (driver / 'multi-ap.h').read_text()
+assert 'rtl_ax_ap_changed(hw, vif, conf, changed);' in multi
 
 def function(source, name):
     match = re.search(r'^static .*?\b' + name + r'\([^;]*?\)\s*\{', source, re.M)

@@ -35,8 +35,8 @@ code = r'''
 #define netdev_notifier_info_to_dev(p) (p)
 #define netdev_err(...) ((void)0)
 struct notifier_block {};
-struct wireless_dev {unsigned iftype;};
-struct net_device {struct wireless_dev *ieee80211_ptr;unsigned refs;bool fe;};
+struct wireless_dev {unsigned iftype,wiphy;};
+struct net_device {struct wireless_dev *ieee80211_ptr;unsigned refs;bool fe,running;};
 struct rtl_wifi_port {int list,hook;bool hooked;unsigned id;struct {struct net_device *netdev;}endpoint;};
 static struct rtl_wifi_port *owner;
 static void *wifi_ni;
@@ -48,7 +48,10 @@ static int wifi_add(struct net_device *dev){
  owner=calloc(1,sizeof(*owner));assert(owner);owner->endpoint.netdev=dev;owner->id=1;owner->hooked=true;
  dev->refs++;dev->fe=true;attached++;hooks++;return 0;
 }
+static struct net_device *other_ap;
 #define dev_net(dev) (dev)
+#define for_each_netdev(net,d) for((d)=other_ap;(d);(d)=NULL)
+#define netif_running(dev) ((dev)->running)
 static void nf_unregister_net_hook(struct net_device *dev,int *hook){assert(owner&&dev==owner->endpoint.netdev&&hook==&owner->hook);hooks--;}
 static int rtl9617c_ni_wifi_detach(void *ni,unsigned id){
  (void)ni;assert(owner&&id==1&&!owner->hooked);if(detach_error)return detach_error;
@@ -58,7 +61,7 @@ static void rtl9617c_ni_fe_remove_port(void *ni,struct net_device *dev){(void)ni
 static void list_del(int *list){assert(list==&owner->list);owner=NULL;}
 #define kvfree_rcu_mightsleep(p) free(p)
 '''
-code += function('wifi_del') + function('wifi_event')
+code += function('wifi_del') + function('wifi_secondary_ap') + function('wifi_event')
 code += r'''
 int main(void){
  struct wireless_dev w={};struct net_device dev={.ieee80211_ptr=&w,.refs=1};
@@ -97,6 +100,19 @@ int main(void){
  assert(!owner&&dev.refs==1&&!dev.fe&&attached==detached);
  struct net_device lan={.refs=1};wifi_event(NULL,NETDEV_REGISTER,&lan);wifi_event(NULL,NETDEV_UNREGISTER,&lan);
  assert(lan.refs==1&&!lan.fe&&!owner);
+ /* Second AP must not own NI even if registered before primary UP. */
+ struct wireless_dev primary={.iftype=NL80211_IFTYPE_AP,.wiphy=3};
+ struct net_device master={.ieee80211_ptr=&primary,.running=true};
+ other_ap=&master;w.iftype=NL80211_IFTYPE_AP;w.wiphy=3;
+ wifi_event(NULL,NETDEV_REGISTER,&dev);wifi_event(NULL,NETDEV_UP,&dev);
+ assert(!owner&&!dev.fe&&!hooks);
+ master.running=false;wifi_event(NULL,NETDEV_REGISTER,&dev);
+ assert(owner&&dev.fe&&hooks);
+ master.running=true;wifi_event(NULL,NETDEV_UP,&dev);
+ assert(!owner&&!dev.fe&&!hooks);
+ w.wiphy=4;wifi_event(NULL,NETDEV_UP,&dev);assert(owner&&dev.fe&&hooks);
+ wifi_event(NULL,NETDEV_UNREGISTER,&dev);assert(!owner&&!hooks&&attached==detached);
+ puts("NI notifier: same-radio secondary AP skipped, independent radio retained");
  puts("NI notifier: AP/STA to mesh/monitor removal and UP, failed-drain AP/STA reopen, repeated UNREGISTER, busy-drain retry, AP DOWN/UP and wired exclusion passed");
 }
 '''
