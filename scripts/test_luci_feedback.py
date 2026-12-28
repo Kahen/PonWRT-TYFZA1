@@ -24,6 +24,12 @@ with tempfile.TemporaryDirectory(prefix='luci-feedback-') as directory:
         subprocess.run(['sh', str(root / 'port/scripts/apply-luci-patches.sh'), str(work)], check=True)
     subprocess.run(['node', str(root / 'scripts/test_immortalwrt_ui.js'), str(luci /
         'applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js')], check=True)
+    form_js = 'modules/luci-base/htdocs/luci-static/resources/form.js'
+    form = work / 'form.js'
+    form.write_bytes(subprocess.check_output(['git', '-C', str(feed), 'show', 'HEAD:' + form_js]))
+    subprocess.run(['node', str(root / 'scripts/test_wan_fullcone.js'),
+                    str(luci / 'applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js'),
+                    str(form)], check=True)
     wireless = (luci / 'modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js').read_text()
     for path in paths:
         if path.endswith('.js'):
