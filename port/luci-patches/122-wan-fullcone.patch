@@ -1,0 +1,26 @@
+--- a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js
++++ b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js
+@@ -68,6 +68,23 @@
+ 			popt.value('ACCEPT', _('accept'));
+ 		}
+ 
++		/* Bind the overview control to the real (usually anonymous) WAN zone. */
++		const wanZone = uci.sections('firewall', 'zone').find(zone => zone.name === 'wan');
++		if (fw4 && wanZone) {
++			s = m.section(form.NamedSection, wanZone['.name'], 'zone', _('Full Cone NAT (IPv4)'));
++			s.addremove = false;
++
++			o = s.option(form.Flag, 'fullcone', _('Enable Full Cone NAT on WAN'),
++				_('Requires IPv4 masquerading on WAN without source or destination restrictions.'));
++			o.rmempty = true;
++			if (wanZone.masq !== '1' || wanZone.family === 'ipv6' ||
++			    L.toArray(wanZone.masq_src).some(Boolean) || L.toArray(wanZone.masq_dest).some(Boolean)) {
++				/* A disabled Flag still parses on Save. Preserve any stored preference. */
++				o.readonly = true;
++				o.parse = () => Promise.resolve();
++			}
++		}
++
+ 		/* Netfilter flow offload support */
+ 
+ 		if (L.hasSystemFeature('offloading')) {
