@@ -1486,6 +1486,13 @@ unsigned int rtl_ax_tx_peer_flows(struct rtl_ax_tx *tx, unsigned int macid)
 	return active;
 }
 
+bool rtl_ax_tx_ni_routed(struct rtl_ax_tx *tx, unsigned int macid)
+{
+	return tx->pe_active && READ_ONCE(tx->peer_offloaded[macid]) &&
+		READ_ONCE(tx->ni.route_peers[macid]) &&
+		get_unaligned_le32(tx->pe.memory + 0x11a00 + macid * 4);
+}
+
 u32 rtl_ax_tx_ni_activity(struct rtl_ax_tx *tx, unsigned int macid, unsigned int tid)
 {
 	if (!tx->pe_active)

@@ -15,6 +15,7 @@
 #include <net/mac80211.h>
 #include "receive.h"
 #include "rx.h"
+#include "tx-ownership.h"
 #include "role.h"
 #include "pe_probe.h"
 
@@ -943,10 +944,14 @@ free:
 	return ERR_PTR(ret);
 }
 
+u32 rtl_ax_rx_pe_peer_bytes(struct rtl_ax_rx *rx, unsigned int macid)
+{
+	return get_unaligned_le32(rx->pe.memory + RTL_AX_RX_PEER_BYTES + macid * 4);
+}
+
 u32 rtl_ax_rx_peer_bytes(struct rtl_ax_rx *rx, unsigned int macid)
 {
-	return READ_ONCE(rx->peer_bytes[macid]) +
-		get_unaligned_le32(rx->pe.memory + RTL_AX_RX_PEER_BYTES + macid * 4);
+	return READ_ONCE(rx->peer_bytes[macid]) + rtl_ax_rx_pe_peer_bytes(rx, macid);
 }
 
 u32 rtl_ax_rx_traffic_bytes(struct rtl_ax_rx *rx)

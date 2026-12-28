@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Two ordinary, separately beaconing APs. No non-transmitted BSSID,
- * second channel, or second PE/NI address. Callbacks hold the wiphy lock.
+ * second channel, or second radio scheduler. Callbacks hold the wiphy lock.
  * Keep the primary path (including STA and mesh) the sole owner of port 0.
  */
 #define RTL_AX_MB1_CTRL 0xc568
@@ -245,9 +245,18 @@ static int rtl_ax_multi_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *v
 static int rtl_ax_multi_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	struct ieee80211_vif *vif, struct ieee80211_sta *sta, struct ieee80211_key_conf *key)
 {
-	/* SW_CRYPTO_CONTROL: never share the primary GTK or publish a PE
-	 * shortcut template with its transmitter address for the second BSS. */
-	if (vif == rtl_ax_monitor_radio(hw)->secondary.vif)
-		return cmd == SET_KEY ? 1 : 0;
+	struct rtl_ax_ap *radio = rtl_ax_monitor_radio(hw);
+
+	if (vif == radio->secondary.vif) {
+		struct rtl_ax_station *station = sta ? (void *)sta->drv_priv : NULL;
+
+		/* Each client owns its DCTL and pairwise CAM. The second BSS
+		 * has no separate group key role, so leave its GTK in mac80211. */
+		if (!station || !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+			return cmd == SET_KEY ? 1 : 0;
+		if (!station->macid || station->macid >= RTL_AX_SECONDARY_ID ||
+		    !radio->peer_mbid[station->macid])
+			return cmd == SET_KEY ? -ENOLINK : 0;
+	}
 	return rtl_ax_set_key(hw, cmd, vif, sta, key);
 }

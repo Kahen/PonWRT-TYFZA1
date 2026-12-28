@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define NI_PEER_QUEUED 0x11800
 #define NI_PEER_ROUTE 0x11a00
+
+static inline u32 ni_admitted(u8 *memory, u32 peer, u32 wifi_id)
+{
+	if (!*(volatile u32 *)(memory + NI_PEER_ROUTE + peer * 4)) return 0;
+	u32 owner = memory[RTL_AX_TX_PEER_BSS + peer * 8 + 6];
+	/* Only the local BID test can run without a bound netdev. */
+	return !owner || owner == wifi_id;
+}
+
 #define NI_PEER_BA 0x12000
 #define NI_TID_QUEUED 0x13000
 #define NI_TIM_MASK 0x14000
@@ -119,6 +128,7 @@ static u32 __attribute__((section(".rxq"), noinline)) ni_ingest(volatile u32 *ma
 		if ((descriptor & 0x50) != 0x50) break;
 		u32 buffer = descriptor & 0xffffff80, header, tid;
 		u32 length = ni_length(entry, buffer, &header, 0);
+		u32 wifi_id = (entry[1] >> 14) & 63;
 		u8 *ethernet = uncached(buffer + RTL_QM_HEADROOM + header);
 		const u32 *prefix_read = (void *)((u32)ethernet & ~0x20000000U);
 		u32 macid = 0, ether0 = 0, ether1 = 0, qos = 0;
@@ -135,11 +145,11 @@ static u32 __attribute__((section(".rxq"), noinline)) ni_ingest(volatile u32 *ma
 			/* Cache only this batch's destination; admission can be revoked
 			 * asynchronously and must still be checked for every packet. */
 			if (cached_peer && low == cached_low && high == cached_high &&
-			    *(volatile u32 *)(memory + NI_PEER_ROUTE + cached_peer * 4)) {
+			    ni_admitted(memory, cached_peer, wifi_id)) {
 				macid = cached_peer; qos = cached_qos;
 			} else {
 				for (u32 peer = 1; peer < 128; peer++) {
-					if (!*(u32 *)(memory + NI_PEER_ROUTE + peer * 4)) continue;
+					if (!ni_admitted(memory, peer, wifi_id)) continue;
 					const u32 *address = (const void *)(memory + 0xe400 + peer * 8);
 					/* A routed STA uses its associated AP for every Ethernet DA. */
 					if ((*(u32 *)(memory + 0xd000 + peer * 32 + 16) & BIT(23)) ||

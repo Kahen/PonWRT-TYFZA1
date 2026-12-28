@@ -49,6 +49,10 @@ static inline unsigned int rtl_ax_tx_req_dma_word(unsigned int segment)
 #define RTL_AX_WP_TAG_MAP 0x40000
 #define RTL_AX_WP_FREE 0x58000
 #define RTL_AX_TX_PEER_FLOWS 0x60000
+/* After 128 x 256 bytes of flow state in the 512 KiB TX arena.
+ * Each slot holds the local address, NI interface ID and a reserved byte.
+ * ARM publishes before route admission and retains until final drain. */
+#define RTL_AX_TX_PEER_BSS 0x68000
 #define RTL_AX_WP_TAGS 4095
 #define RTL_AX_WP_TAG_INVALID 4095
 #define RTL_AX_WP_TAG_STRIDE 4096

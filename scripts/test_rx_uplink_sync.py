@@ -36,13 +36,15 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
 #define BIT(n) (1U << (n))
 #define READ_ONCE(p) (p)
 #define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
-struct ieee80211_key_conf {u16 next;u8 pn[6];};
+#include "tx-ownership.h"
+struct ieee80211_hw;
+struct ieee80211_key_conf {u16 next;u8 pn[6],keyidx;};
 struct ieee80211_sta {unsigned macid;};
 struct rtl_ax_shortcut_seen {u32 frames,bytes,msdus;};
 struct rtl_ax_rx {
     struct {u8 *memory;} pe;u8 *uplink_states,*rpq_memory;void *hw;
     struct ieee80211_key_conf *keys[128];int uplink_lock,irq_lock,work;
-    unsigned uplink_wifi_id;u16 uplink_pending_tids[128];
+    unsigned uplink_wifi_id,uplink_states_dma;u8 uplink_trigger_tids[128];u16 uplink_pending_tids[128];
     struct rtl_ax_shortcut_seen uplink_seen[128][16];u32 uplink_forwarded_seen;
     bool running,rpq_transfer;
 };
@@ -96,8 +98,8 @@ static void queue_delayed_work(void *queue,int *work,unsigned delay){
     if(work_pending)return;
     work_pending=true;work_delay=delay;queued++;
 }
-static struct ieee80211_sta *ieee80211_find_sta_by_ifaddr(void *hw,const u8 *address,void *unused){
-    (void)hw;(void)unused;assert(bh&&rcu&&active->uplink_lock);
+static struct ieee80211_sta *ieee80211_find_sta_by_ifaddr(void *hw,const u8 *address,const u8 *local){
+    (void)hw;assert(local&&local[5]==*address);assert(bh&&rcu&&active->uplink_lock);
     return &stations[*address];
 }
 static bool ieee80211_rx_shortcut_snapshot(struct ieee80211_sta *sta,
@@ -134,14 +136,27 @@ static void record(u8 *state,u32 frames,u32 bytes,u32 msdus){
 }
 int main(void){
     (void)system_wq;(void)mod_delayed_work;(void)queue_delayed_work;
-    static u8 memory[0x2200],rpq[0xe800],states[0x10200];
+    static u8 memory[0x2200],rpq[0x80000],states[0x10200];
     struct ieee80211_key_conf key={0},other={0};
     struct rtl_ax_rx rx={.pe={memory},.uplink_states=states,.rpq_memory=rpq,
         .uplink_wifi_id=1,.running=true,.uplink_forwarded_seen=9};
     active=&rx;rx.keys[7]=&key;rx.keys[8]=&other;stations[7].macid=7;stations[8].macid=8;
     rpq[0xe400+7*8]=7;rpq[0xe400+8*8]=8;
     u8 *state=states+(7*16+3)*32,*second=states+(8*16+4)*32;
-    racing_state=state;record(state,3,300,6);record(second,2,200,2);
+    racing_state=state;
+    rpq[RTL_AX_TX_PEER_BSS+7*8+5]=7;rpq[RTL_AX_TX_PEER_BSS+7*8+6]=3;
+    rpq[RTL_AX_TX_PEER_BSS+8*8+5]=8;rpq[RTL_AX_TX_PEER_BSS+8*8+6]=60;
+    put_unaligned_le32(1,rpq+0x11a00+7*4);put_unaligned_le32(1,rpq+0x11a00+8*4);
+    put_unaligned_le32(BIT(31)|3<<8,states+0x10000+8*4);
+    rtl_ax_rx_uplink_peer(&rx,3,NULL);
+    assert(!raw(states+0x10000+7*4)&&!raw(states+0x10000+8*4));
+    other.keyidx=1;rx.uplink_trigger_tids[8]=4;
+    rtl_ax_rx_uplink_enable(&rx,7,3);rtl_ax_rx_uplink_enable(&rx,8,60);
+    assert(raw(states+0x10000+7*4)==(BIT(31)|3<<8));
+    assert(raw(states+0x10000+8*4)==(BIT(31)|4<<16|60<<8|1));
+    rtl_ax_rx_uplink_disable(&rx,7);
+    assert(!raw(states+0x10000+7*4)&&raw(states+0x10000+8*4)==(BIT(31)|4<<16|60<<8|1));
+    record(state,3,300,6);record(second,2,200,2);
     put_unaligned_le32(10,memory+0x2180);put_unaligned_le32(1,state+24);
     put_unaligned_le32(BIT(31),states+0x10000+7*4);rx.uplink_pending_tids[7]=BIT(3);
     u8 before[32];memcpy(before,state,32);
@@ -208,7 +223,8 @@ int main(void){
 with tempfile.TemporaryDirectory(prefix='rx-uplink-sync-', dir=root / 'artifacts') as directory:
     directory = Path(directory)
     code = directory / 'case.c'
-    code.write_text(common + function('rtl_ax_rx_uplink_publish') + function('rtl_ax_rx_uplink_sync') + case)
-    subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    code.write_text(common + function('rtl_ax_rx_uplink_peer') + function('rtl_ax_rx_uplink_enable') +
+                    function('rtl_ax_rx_uplink_disable') + function('rtl_ax_rx_uplink_publish') + function('rtl_ax_rx_uplink_sync') + case)
+    subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I'+str(root / relative.parent),
                     str(code), '-o', str(directory / 'case')], check=True)
     subprocess.run([str(directory / 'case')], check=True, timeout=10)

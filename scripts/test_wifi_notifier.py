@@ -38,30 +38,39 @@ struct notifier_block {};
 struct wireless_dev {unsigned iftype,wiphy;};
 struct net_device {struct wireless_dev *ieee80211_ptr;unsigned refs;bool fe,running;};
 struct rtl_wifi_port {int list,hook;bool hooked;unsigned id;struct {struct net_device *netdev;}endpoint;};
-static struct rtl_wifi_port *owner;
+static struct rtl_wifi_port *ports[2];
+#define owner ports[0]
 static void *wifi_ni;
 static unsigned attached,detached,hooks;
 static int detach_error;
-static struct rtl_wifi_port *wifi_port(struct net_device *dev){return owner&&owner->endpoint.netdev==dev?owner:NULL;}
+static struct rtl_wifi_port *wifi_port(struct net_device *dev){
+ for(unsigned i=0;i<2;i++)if(ports[i]&&ports[i]->endpoint.netdev==dev)return ports[i];
+ return NULL;
+}
 static int wifi_add(struct net_device *dev){
- if(owner){assert(owner->endpoint.netdev==dev);if(!owner->hooked){owner->hooked=true;hooks++;}return 0;}
- owner=calloc(1,sizeof(*owner));assert(owner);owner->endpoint.netdev=dev;owner->id=1;owner->hooked=true;
+ struct rtl_wifi_port *p=wifi_port(dev);
+ if(p){if(!p->hooked){p->hooked=true;hooks++;}return 0;}
+ unsigned i=!!ports[0];assert(!ports[i]);ports[i]=p=calloc(1,sizeof(*p));
+ assert(p);p->endpoint.netdev=dev;p->id=i+1;p->hooked=true;
  dev->refs++;dev->fe=true;attached++;hooks++;return 0;
 }
-static struct net_device *other_ap;
 #define dev_net(dev) (dev)
-#define for_each_netdev(net,d) for((d)=other_ap;(d);(d)=NULL)
-#define netif_running(dev) ((dev)->running)
-static void nf_unregister_net_hook(struct net_device *dev,int *hook){assert(owner&&dev==owner->endpoint.netdev&&hook==&owner->hook);hooks--;}
+static void nf_unregister_net_hook(struct net_device *dev,int *hook){
+ struct rtl_wifi_port *p=wifi_port(dev);assert(p&&hook==&p->hook);hooks--;
+}
 static int rtl9617c_ni_wifi_detach(void *ni,unsigned id){
- (void)ni;assert(owner&&id==1&&!owner->hooked);if(detach_error)return detach_error;
- owner->endpoint.netdev->refs--;detached++;return 0;
+ struct rtl_wifi_port *p=ports[id-1];(void)ni;assert(p&&!p->hooked);if(detach_error)return detach_error;
+ p->endpoint.netdev->refs--;detached++;return 0;
+}
+static void list_del(int *list){
+ for(unsigned i=0;i<2;i++)if(ports[i]&&list==&ports[i]->list){ports[i]=NULL;return;}
+ assert(false);
 }
 static void rtl9617c_ni_fe_remove_port(void *ni,struct net_device *dev){(void)ni;dev->fe=false;}
-static void list_del(int *list){assert(list==&owner->list);owner=NULL;}
+
 #define kvfree_rcu_mightsleep(p) free(p)
 '''
-code += function('wifi_del') + function('wifi_secondary_ap') + function('wifi_event')
+code += function('wifi_del') + function('wifi_event')
 code += r'''
 int main(void){
  struct wireless_dev w={};struct net_device dev={.ieee80211_ptr=&w,.refs=1};
@@ -100,19 +109,16 @@ int main(void){
  assert(!owner&&dev.refs==1&&!dev.fe&&attached==detached);
  struct net_device lan={.refs=1};wifi_event(NULL,NETDEV_REGISTER,&lan);wifi_event(NULL,NETDEV_UNREGISTER,&lan);
  assert(lan.refs==1&&!lan.fe&&!owner);
- /* Second AP must not own NI even if registered before primary UP. */
+ /* Register both BSSs before UP, remove the first one while the other is live. */
  struct wireless_dev primary={.iftype=NL80211_IFTYPE_AP,.wiphy=3};
- struct net_device master={.ieee80211_ptr=&primary,.running=true};
- other_ap=&master;w.iftype=NL80211_IFTYPE_AP;w.wiphy=3;
- wifi_event(NULL,NETDEV_REGISTER,&dev);wifi_event(NULL,NETDEV_UP,&dev);
- assert(!owner&&!dev.fe&&!hooks);
- master.running=false;wifi_event(NULL,NETDEV_REGISTER,&dev);
- assert(owner&&dev.fe&&hooks);
- master.running=true;wifi_event(NULL,NETDEV_UP,&dev);
- assert(!owner&&!dev.fe&&!hooks);
- w.wiphy=4;wifi_event(NULL,NETDEV_UP,&dev);assert(owner&&dev.fe&&hooks);
- wifi_event(NULL,NETDEV_UNREGISTER,&dev);assert(!owner&&!hooks&&attached==detached);
- puts("NI notifier: same-radio secondary AP skipped, independent radio retained");
+ struct net_device master={.ieee80211_ptr=&primary,.refs=1};
+ w.iftype=NL80211_IFTYPE_AP;w.wiphy=3;
+ wifi_event(NULL,NETDEV_REGISTER,&master);wifi_event(NULL,NETDEV_REGISTER,&dev);
+ wifi_event(NULL,NETDEV_UP,&master);wifi_event(NULL,NETDEV_UP,&dev);
+ assert(master.fe&&dev.fe&&hooks==2&&wifi_port(&master)->id!=wifi_port(&dev)->id);
+ wifi_event(NULL,NETDEV_UNREGISTER,&master);assert(!master.fe&&dev.fe&&hooks==1);
+ wifi_event(NULL,NETDEV_UNREGISTER,&dev);assert(!ports[1]&&!hooks&&attached==detached);
+ puts("NI notifier: two APs on one radio retain independent NI ownership");
  puts("NI notifier: AP/STA to mesh/monitor removal and UP, failed-drain AP/STA reopen, repeated UNREGISTER, busy-drain retry, AP DOWN/UP and wired exclusion passed");
 }
 '''

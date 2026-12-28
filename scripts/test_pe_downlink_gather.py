@@ -15,7 +15,7 @@ directory = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'artifacts/pe-rad
 binary = (directory / 'pe-tx.bin').read_bytes()
 
 
-def case(lengths, cap, from_epp=False, hw_rts=False, bandwidth=2, rate=0x100, observe=None, ni_header=16, compact_epp=False, client=False, policy=None, preload=True):
+def case(lengths, cap, from_epp=False, hw_rts=False, bandwidth=2, rate=0x100, observe=None, ni_header=16, compact_epp=False, client=False, policy=None, preload=True, wifi_id=0):
     base, mb, pages, headers, payload, ring, bar, ni, reports = (
         0x04000000, 0x04002000, 0x05100000, 0x05400000, 0x06000000,
         0x05000000, 0x12000000, 0x10000000, 0x06200000)
@@ -32,6 +32,9 @@ def case(lengths, cap, from_epp=False, hw_rts=False, bandwidth=2, rate=0x100, ob
     ap, dst = bytes.fromhex('020000000001'), bytes.fromhex('020000000002')
     bssid = bytes.fromhex('020000009999')
     u.mem_write(mb + 64, ap)
+    if wifi_id:
+        ap = bytes.fromhex('02ba12fedc43')
+        u.mem_write(base + 0x68008, ap + bytes([wifi_id, 0]))
     u.mem_write(base + 0xe408, bssid if client else dst)
     for index, value in [(0, 0x50455744), (2, bar | 0xa0000000), (3, 1),
                          (11, ring), (12, pages), (14, headers), (24, 1),
@@ -84,7 +87,7 @@ def case(lengths, cap, from_epp=False, hw_rts=False, bandwidth=2, rate=0x100, ob
         u.mem_write(at + 64 + ni_header, frame)
         if from_epp:
             u.mem_write(at + 64, struct.pack('>II', (1 << 31) if ni_header == 16 else 0, (length + ni_header - 8) << 15) + bytes(ni_header - 8))
-            u.mem_write(0x10030000 + n * 8, struct.pack('<II', at | 0x50, (1 << 14 if compact_epp else 0) | (length + 16)))
+            u.mem_write(0x10030000 + n * 8, struct.pack('<II', at | 0x50, ((wifi_id or 1) << 14 if compact_epp else 0) | (length + 16)))
         else:
             # This fixture bypasses ni_ingest. Prepare the same large-frame
             # prefix and metadata flag; real EPP cases exercise admission.

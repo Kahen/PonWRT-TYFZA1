@@ -1,3 +1,14 @@
+## v0.9.5-i1rc3-fc-wifi2
+
+### TYFZA1 双频多 SSID 硬件加速预发布版
+
+基于 [wifi1](https://github.com/Kahen/PonWRT-TYFZA1/releases/tag/tyfza1-0.9.5-i1rc3-fc-wifi1) 独立开发。保留 RC3 的 PPPoE、Full Cone 和原有有线转发实现。不会自动改动 PON 身份、WAN VLAN、SSID 或 LAN 分组。
+
+- 主副 AP 都能为合格的客户端安装 CCMP 单播密钥并申请硬件加速。副 AP 的广播和组播仍由软件加密。同一频段最多两个同信道 AP，DFS 信道仍限一个 AP。
+- PE 按客户端使用所属热点的地址和 NI 接口编号。FE 路由发布和撤销分别绑定各自网络接口。保留不同网桥与不同 LAN 口的配置方式。
+- 通过 `tyfza1-wifi-status` 查看主副 AP 的加速准入和上下行活动。详见[端口绑定、计数说明与测试步骤](https://github.com/Kahen/PonWRT-TYFZA1/blob/tyfza1-0.9.5-i1rc3-fc-wifi2/docs/multi-ssid.md)。
+- 预发布版尚需验证真实射频发射、芯片密钥安装、端口隔离、加速命中和吞吐。外接有线 AP 下的公网下载速度仍需单独验证。测试前请留好本机专属备份和有线管理路径。
+
 ## v0.9.5-i1rc3-fc-wifi1
 
 ### TYFZA1 双频多 SSID 测试版

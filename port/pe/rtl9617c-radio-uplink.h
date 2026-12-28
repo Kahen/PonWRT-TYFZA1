@@ -114,7 +114,9 @@ static u32 __attribute__((section(".rxq"), noinline, minsize)) rx_frame(
 	u32 client = !!(*(u32 *)(memory + 0xd000 + macid * 32 + 16) & BIT(23));
 	if ((fc & 0x0300) != (client ? 0x0200 : 0x0100)) return 0;
 	u8 *peer = memory + 0xe400 + macid * 8;
-	u8 *ap = memory + MAILBOX_OFFSET + 64;
+	u8 *ap = memory + RTL_AX_TX_PEER_BSS + macid * 8;
+	if (!ap[6]) ap = memory + MAILBOX_OFFSET + 64;
+	else if (ap[6] != ((config >> 8) & 63)) return 0;
 	if (!rx_address_equal(data + 4, (const u32 *)ap) ||
 	    !rx_address_equal(data + 10, (const u32 *)peer)) return 0;
 	u32 header = fc & 0x80 ? 26 : 24;

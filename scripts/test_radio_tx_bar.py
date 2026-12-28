@@ -102,8 +102,12 @@ struct ieee80211_tx_rate {int idx;unsigned flags,count;};
 struct key {unsigned flags,hw_key_idx,keyidx,iv_len;u64 tx_pn;};
 struct vif {unsigned type;};
 struct ieee80211_tx_info {unsigned flags;struct {unsigned flags;struct key *hw_key;struct vif *vif;struct ieee80211_tx_rate rates[1];}control;};
-struct sk_buff {u8 *data;unsigned len,priority;struct ieee80211_tx_info info;
- struct {unsigned nr_frags;} shared; struct sk_buff *frags,*next;};
+#define CHECKSUM_PARTIAL 3
+#define skb_tx_timestamp(s) ((void)(s))
+#define skb_checksum_help(s) (assert(0), 0)
+#define RTL_AX_SECONDARY_ID 127
+struct sk_buff {unsigned ip_summed, data_len;u8 *data;unsigned len,priority;struct ieee80211_tx_info info;
+ struct {unsigned nr_frags;struct sk_buff *frag_list;} shared; struct sk_buff *frags,*next;};
 #define IEEE80211_SKB_CB(s) (&(s)->info)
 #define skb_shinfo(s) (&(s)->shared)
 #define skb_has_frag_list(s) ((s)->frags != NULL)
@@ -129,7 +133,7 @@ struct rtl_ax_tx {bool running,dfs_blocked,pe_active,checksum_enabled,queues_sto
  u64 stopped,full,hardware_pn,encrypted,pe_ethernet,scatter_packets,scatter_segments,submitted,traffic_bytes;
  u64 linearized_packets,amsdu_packets,fast_xmit,prepare_ns,ampdu_submitted,submitted_ring[6],queue_stops;
  u32 last_eth_dma;u8 last_eth[14];};
-struct rtl_ax_ap {struct rtl_ax_tx *tx;unsigned chip,tx_unimplemented;bool sta_role;struct {unsigned aggregation[16];bool short_wd;}tx_ba[128];struct {int n_bitrates;struct {unsigned hw_value;}bitrates[12];}band;};
+struct rtl_ax_ap {struct {struct vif *vif;bool started;} secondary;struct rtl_ax_tx *tx;unsigned chip,tx_unimplemented;bool sta_role;struct {unsigned aggregation[16];bool short_wd;}tx_ba[128];struct {int n_bitrates;struct {unsigned hw_value;}bitrates[12];}band;};
 struct ieee80211_hw {struct rtl_ax_ap *radio;};
 static unsigned freed,maps,doorbells;
 static bool ieee80211_is_ctl(u16 f){return (f&12)==4;}
@@ -182,7 +186,7 @@ code = '#define RTL_AX_TX_WP_FRAGMENT_BYTES 2047\n#define min(a,b) ((a)<(b)?(a):
 arrays = tx[tx.index('static const u8 rtl_ax_tx_channels'):tx.index('\nstruct rtl_ax_tx_mapping')]
 code += '#define RTL_AX_TX_RINGS 6\n' + arrays
 code += function((driver / 'transport.h').read_text(), 'rtl_ax_txbd')
-for name in ('rtl_ax_tx_req_used', 'rtl_ax_tx_wd', 'rtl_ax_tx_checksum', 'rtl_ax_tx_raw_fw_rate', 'rtl_ax_tx_submit'):
+for name in ('rtl_ax_tx_req_used', 'rtl_ax_tx_wd', 'rtl_ax_tx_checksum', 'rtl_ax_tx_raw_fw_rate', 'rtl_ax_tx_checksum_finish', 'rtl_ax_tx_submit'):
     code += function(tx, name)
 code += function(monitor, 'rtl_ax_monitor_tx')
 code += r'''

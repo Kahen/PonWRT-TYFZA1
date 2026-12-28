@@ -426,7 +426,7 @@ static void rtl_ax_offload_work(struct wiphy *wiphy, struct wiphy_work *work)
 	radio->offload_retry = false;
 	if (!READ_ONCE(radio->monitor_started) || radio->scanning ||
 	    (!radio->ap_started && !radio->sta_associated)) return;
-	if (vif->type == NL80211_IFTYPE_MESH_POINT) return;
+	if (!vif || vif->type == NL80211_IFTYPE_MESH_POINT) return;
 	if (radio->sta_vif && (radio->sta_4addr || ieee80211_vif_to_wdev(vif)->use_4addr)) return;
 	if (radio->scan_offload_result) {
 		radio->scan_offload_result = rtl_ax_tx_ni_route(radio->tx, NULL, 0);
@@ -439,8 +439,8 @@ static void rtl_ax_offload_work(struct wiphy *wiphy, struct wiphy_work *work)
 	for (macid = 1; macid < 128; macid++) {
 		int ret;
 		struct rtl_ax_security_role *role = &radio->security_roles[macid];
-		/* The PE mailbox holds only the primary AP address. */
-		if (radio->peer_mbid[macid]) continue;
+		vif = rtl_ax_peer_vif(radio, macid);
+		if (!vif) continue;
 		/* NI bypasses wake_tx_queue. Only new NI traffic can request BA. */
 		if (radio->peer_authorized[macid]) {
 			struct ieee80211_sta *sta;
@@ -1134,7 +1134,7 @@ static int rtl_ax_station_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif
 		return -ENOSPC;
 	if (vif == radio->secondary.vif && !radio->secondary.started)
 		return -ENETDOWN;
-	/* The PE and RPQ lookup are keyed by peer address alone. */
+	/* RPQ and power-save callbacks can still look up by peer address alone. */
 	if (vif->type == NL80211_IFTYPE_AP && radio->secondary.vif) {
 		unsigned int i;
 
@@ -1805,7 +1805,6 @@ unlock:
 static int rtl_ax_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct net_device *netdev, enum tc_setup_type type, void *data)
 {
-	if (vif == READ_ONCE(rtl_ax_monitor_radio(hw)->secondary.vif)) return -EOPNOTSUPP;
 	if (vif->type != NL80211_IFTYPE_AP && vif->type != NL80211_IFTYPE_STATION) return -EOPNOTSUPP;
 	return rtl9617c_wifi_setup_tc(netdev, type, data);
 }
@@ -1933,7 +1932,6 @@ static int rtl_ax_net_fill_forward_path(struct ieee80211_hw *hw,
 	struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 	struct net_device_path_ctx *ctx, struct net_device_path *path)
 {
-	if (vif == READ_ONCE(rtl_ax_monitor_radio(hw)->secondary.vif)) return -EOPNOTSUPP;
 	if (vif->type != NL80211_IFTYPE_AP && vif->type != NL80211_IFTYPE_STATION) return -EOPNOTSUPP;
 	path->type = DEV_PATH_ETHERNET;
 	path->dev = ctx->dev;

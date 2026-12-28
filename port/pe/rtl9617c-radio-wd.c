@@ -330,6 +330,15 @@ static void pe_rpq(volatile u32 *mailbox, u8 *memory)
 	if (mailbox[78] && mailbox[75] != completed) rpq_event(mailbox);
 }
 
+/* The unbound diagnostic path and host TX before promotion use the
+ * radio address. A live NI peer always has a nonzero interface ID. */
+static inline const volatile u32 *peer_self(u8 *memory, volatile u32 *mailbox, u32 macid)
+{
+	u8 *slot = memory + RTL_AX_TX_PEER_BSS + macid * 8;
+
+	return slot[6] ? (const volatile u32 *)slot : mailbox + 16;
+}
+
 /* NI owns coherent Ethernet BIDs. Build their final wire image directly;
  * host DMA cookies below must remain opaque to the PE CPU. */
 static u32 ni_build_payload(volatile u32 *mailbox, u8 *memory,
@@ -352,7 +361,8 @@ static u32 ni_build_payload(volatile u32 *mailbox, u8 *memory,
 #endif
 	);
 	u32 da0 = ethernet[0], addresses = ethernet[1], sa = ethernet[2];
-	u32 ap0 = mailbox[16], ap1 = mailbox[17];
+	const volatile u32 *self = peer_self(memory, mailbox, macid);
+	u32 ap0 = self[0], ap1 = self[1];
 	u32 amsdu = !!(flags & BIT(21)), client = !!(flags & BIT(23));
 	const u32 *bssid = (const void *)(memory + 0xe400 + macid * 8);
 	u32 ra0 = client ? bssid[0] : da0;
@@ -464,7 +474,8 @@ static u32 __attribute__((section(".rxq"), noinline)) pe_build_tx(
 			/* Gather addresses once; byte assembly belongs in private DMEM. */
 			u32 ethernet_words[4] = {input[0].value, input[1].value,
 				input[2].value, ((const u8 *)input)[12] | (u32)((const u8 *)input)[13] << 8};
-			u32 ap_words[2] = {mailbox[16], mailbox[17]};
+			const volatile u32 *self = peer_self(memory, mailbox, macid);
+			u32 ap_words[2] = {self[0], self[1]};
 			u8 *ethernet = (void *)ethernet_words, *ap_address = (void *)ap_words;
 			const u8 *bssid = memory + 0xe400 + macid * 8;
 			u32 client = !!(flags & BIT(23));

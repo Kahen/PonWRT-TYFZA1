@@ -53,6 +53,9 @@ for client, encap, payload_bytes, smps, mode, firmware, aggregate, mesh in (
     put(mailbox+8,0xb1000000)
     put(mailbox+44,ring);put(mailbox+48,pages);put(mailbox+56,headers)
     u.mem_write(mailbox+64,ap+b'\0\0')
+    if encap and not client and firmware:
+        u.mem_write(mailbox+64,bytes.fromhex('02aabbccddee'))
+        u.mem_write(base+0x68010,ap+bytes([17,0]))
     u.mem_write(base+0xe400+2*8,uplink_ap+b'\0\0')
     put(mailbox+140*4,mailbox|0xa0000000)
     put(mailbox+142*4,1)

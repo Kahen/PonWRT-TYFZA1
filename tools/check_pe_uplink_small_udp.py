@@ -38,7 +38,7 @@ def packet(ipv6, payload_bytes):
 
 
 def case(directory, slot, ipv6, payload_bytes, fe_ready=True, client=False,
-         wrong_direction=False, amsdu=False, corrupt=None):
+         wrong_direction=False, amsdu=False, corrupt=None, wifi_id=0):
     directory = Path(directory)
     symbols = subprocess.check_output(['llvm-nm-18', str(directory / 'pe-wd.elf')], text=True)
     entry = next(int(s.split()[0], 16) for s in symbols.splitlines() if s.endswith(' rx_uplink'))
@@ -47,7 +47,7 @@ def case(directory, slot, ipv6, payload_bytes, fe_ready=True, client=False,
     base, states, buf, descriptors = 0x04000000, 0x05000000, 0x06000000, 0x06100000
     mb, vp = base + 0x2000, 0x13001100 + (9 + slot) * 0xa0
     u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
-    for at, size in [(0x1fc00000, 0x10000), (base, 0x20000), (states, 0x20000),
+    for at, size in [(0x1fc00000, 0x10000), (base, 0x80000), (states, 0x20000),
                      (buf, 0x4000), (descriptors, 0x1000), (0x13000000, 0x2000),
                      (0x10000000, 0x10000)]:
         u.mem_map(at, size)
@@ -58,10 +58,13 @@ def case(directory, slot, ipv6, payload_bytes, fe_ready=True, client=False,
     put(0x100038c4, 0xa0000000 if fe_ready else 0)
     peer, ap, dst = bytes.fromhex('067afb78b287'), bytes.fromhex('02e04c076805'), bytes.fromhex('0050c2010200')
     u.mem_write(mb + 64, ap)
+    if wifi_id:
+        ap = bytes.fromhex('02ba12fedc43')
+        u.mem_write(base + 0x68010, ap + bytes([wifi_id, 0]))
     u.mem_write(base + 0xe410, peer)
     put(base + 0x11a08, 1)
     put(base + 0xd000 + 2 * 32 + 16, (1 << 23) if client else 0)
-    put(states + 0x10008, 1 << 31 | (slot + 1) << 8)
+    put(states + 0x10008, 1 << 31 | (wifi_id or slot + 1) << 8)
     put(states + 2 * 512, 1 << 31 | 0x123)
     for index, value in [(88, vp | 0xa0000000), (89, descriptors), (93, 1), (106, states), (187, base)]:
         put(mb + index * 4, value)
@@ -85,6 +88,8 @@ def case(directory, slot, ipv6, payload_bytes, fe_ready=True, client=False,
     struct.pack_into('<II', raw, 0, len(raw) | 0xc000 | 1 << 16, len(frame) | 1 << 31)
     struct.pack_into('<I', raw, 16, 4)  # Successful hardware decrypt, no errors.
     struct.pack_into('<I', raw, 24, 1 << 28 | 2 << 16)
+    if corrupt == 'primary': raw[40:46] = u.mem_read(mb + 64, 6)
+    if corrupt == 'port': put(states + 0x10008, 1 << 31 | (slot + 1) << 8)
     if corrupt == 'receiver': raw[36 + 4] ^= 4
     if corrupt == 'transmitter': raw[36 + 10] ^= 4
     if corrupt == 'decrypt': struct.pack_into('<I', raw, 16, 4 | (1 << 9))
@@ -110,7 +115,7 @@ def case(directory, slot, ipv6, payload_bytes, fe_ready=True, client=False,
         assert result == 0x80000000 | len(expected) and get(vp + 0x18) == len(expected)
         for i, ethernet in enumerate(expected):
             addr, info = get(descriptors + i * 8), get(descriptors + i * 8 + 4)
-            assert info == 0xa5000001 | len(ethernet) << 8 | (slot + 1) << 1
+            assert info == 0xa5000001 | len(ethernet) << 8 | (wifi_id or slot + 1) << 1
             assert bytes(u.mem_read(addr, len(ethernet))) == ethernet
         assert get(states + 2 * 512) == 1 << 31 | 0x124
         assert get(states + 2 * 512 + 4) == 2

@@ -38,6 +38,7 @@ common = r'''
 #include <errno.h>
 #include <stdio.h>
 #include "rtl9617c-fe-format.h"
+#include "tx-ownership.h"
 typedef uint8_t u8;typedef uint32_t u32;
 #define ETH_ALEN 6
 #define GFP_KERNEL 0
@@ -78,7 +79,7 @@ static void list_add_tail(struct list_head *n,struct list_head *h){n->prev=h->pr
 static void list_del(struct list_head *n){n->prev->next=n->next;n->next->prev=n->prev;}
 #define NL80211_IFTYPE_STATION 2
 struct wireless_dev;
-struct net_device {unsigned references;struct wireless_dev *ieee80211_ptr;};
+struct net_device {u8 dev_addr[6];unsigned references,port_id;struct wireless_dev *ieee80211_ptr;};
 struct rtl_fe_port {struct list_head list;struct net_device *netdev;unsigned wifi_id,destination;bool retired;};
 struct rtl_fe_wifi_peer {struct list_head list;struct rtl_fe_port *port;u8 address[6];unsigned destination;};
 struct rtl_fe_bridge;
@@ -108,7 +109,7 @@ struct ieee80211_ampdu_params {struct ieee80211_sta *sta;unsigned action,tid;};
 struct wireless_dev {struct net_device *netdev;int iftype;bool use_4addr;};struct ieee80211_vif {struct wireless_dev wdev;int type;u8 addr[6];};
 struct rtl_ax_tx {int lock;bool running,pe_active,peer_offloaded[128],peer_authorized[128];unsigned occupied,ni_reports,ni_failed;
  struct {void *memory;}pe;void *rx,*pdev;
- struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;unsigned cpu,route_macid,route_tim[128];struct net_device *route_dev;struct work_struct ps_work;}ni;};
+ struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;unsigned cpu,route_macid,route_tim[128];struct net_device *route_dev,*peer_dev[128];struct work_struct ps_work;}ni;};
 struct rtl_ax_ap {
  bool peer_mbid[128];struct {bool started;struct ieee80211_vif *vif;} secondary;
  struct rtl_ax_tx *tx;struct ieee80211_hw *hw;struct ieee80211_vif *ap_vif,*sta_vif;bool sta_associated,sta_4addr;int scan_offload_result;
@@ -128,11 +129,11 @@ static int rtl_fe_main_age(struct rtl_dq_io *io,unsigned i,unsigned age){
  assert(io->fe->lock);if(i==fail_index&&fail_stage==(age?3:1))return -ETIMEDOUT;ages[i]=age;return 0;}
 static int rtl_fe_cache_command(struct rtl_dq_io *io,unsigned i,unsigned crc,unsigned op){
  assert(io->fe->lock&&crc==i+100&&op==1);return i==fail_index&&fail_stage==2?-ETIMEDOUT:0;}
-static int rtl9617c_wifi_id(struct net_device *dev){(void)dev;return 1;}
-static int ni_uplink_start(struct rtl_ax_tx *tx,int id){assert(tx==active_tx&&id==1);return 0;}
-static void rtl_ax_rx_uplink_enable(void *rx,unsigned id){(void)rx;assert(id==1);}
-static void rtl_ax_rx_uplink_disable(void *rx,unsigned id){(void)rx;assert(id==1);}
-static void rtl_ax_rx_uplink_retire(void *rx,unsigned id){(void)rx;assert(id==1);}
+static int rtl9617c_wifi_id(struct net_device *dev){return dev->port_id?dev->port_id:1;}
+static int ni_uplink_start(struct rtl_ax_tx *tx,int id){assert(tx==active_tx&&(id==1||id==60));return 0;}
+static void rtl_ax_rx_uplink_enable(void *rx,unsigned id,unsigned wifi){(void)rx;assert((wifi==1&&id==1)||(wifi==60&&id==2));}
+static void rtl_ax_rx_uplink_disable(void *rx,unsigned id){(void)rx;assert(id==1||id==2);}
+static void rtl_ax_rx_uplink_retire(void *rx,unsigned id){(void)rx;assert(id==1||id==2);}
 static bool rtl_ax_rx_uplink_active(void *rx,unsigned id){(void)rx;(void)id;return false;}
 static int rtl_ax_tx_pause(struct rtl_ax_tx *tx){assert(tx==active_tx);return 0;}
 static void rtl_ax_tx_open(struct rtl_ax_tx *tx){assert(tx==active_tx);}
@@ -171,14 +172,14 @@ cases = r'''
 int main(void){
  for(unsigned client=0;client<2;client++)for(unsigned initial=0;initial<2;initial++)for(unsigned failure=0;failure<4;failure++)for(unsigned cancel=0;cancel<4;cancel++){
   struct rtl_fe fe={};struct net_device dev={};struct rtl_fe_port port={.netdev=&dev,.wifi_id=1,.destination=16};
-  struct rtl_fe_flow flows[2]={};u32 actions[2][12]={};u8 memory[0x20000]={};
+  struct rtl_fe_flow flows[2]={};u32 actions[2][12]={};u8 memory[0x80000]={};
   struct rtl_ax_tx tx={.pe_active=true,.pe={memory},.ni={.active=initial,.cpu=3}};
   struct wiphy wiphy={};struct ieee80211_hw hw={&wiphy};struct ieee80211_vif vif={.wdev={.netdev=&dev}};
   struct rtl_ax_ap radio={.tx=&tx,.hw=&hw,.ap_vif=&vif,.ap_started=true,.monitor_started=true};
   if(client){vif.wdev.iftype=2;dev.ieee80211_ptr=&vif.wdev;radio.sta_vif=&vif;radio.ap_vif=NULL;radio.ap_started=false;radio.sta_associated=true;}
   const u8 mac[6]={2,1,2,3,4,5};active_radio=&radio;active_fe=&fe;active_tx=&tx;timers=ba_callbacks=0;queued=NULL;
   init(&fe.ports);init(&fe.flows);init(&fe.wifi_peers);fe.memory=actions;list_add_tail(&port.list,&fe.ports);
-  if(initial){dev_hold(&dev);tx.ni.route_dev=&dev;}
+  if(initial)ni_bind_peer(&tx,1,&dev,1);
   for(unsigned i=0;i<2;i++){flows[i].output=&port;flows[i].installed=true;flows[i].hash_index=i;flows[i].crc16=i+100;
    memcpy(flows[i].destination,mac,6);list_add_tail(&flows[i].list,&fe.flows);ages[i]=1;rtl_fe_action_set(actions[i],RTL_FE_MCGID,16);}
   memcpy(memory+0xe408,mac,6);put_unaligned_le32(1<<16,memory+0xd020+16);
@@ -239,8 +240,49 @@ int main(void){
   assert(tx.peer_offloaded[1]==(cancel!=1) && get_unaligned_le32(memory+0x11a04)==(cancel!=1));
   if(cancel!=1){rtl_ax_tx_peer_authorized(&tx,1,false);assert(!rtl_ax_tx_ni_retire_peer(&tx,1));assert(!dev.references);}
  }
+ for(unsigned first=1;first<=2;first++){
+  struct rtl_fe fe={};struct net_device dev[3]={};struct rtl_fe_port port[3]={};
+  struct rtl_fe_flow flow[3]={};u32 actions[2][12]={};u8 memory[0x80000]={};
+  struct rtl_ax_tx tx={.pe_active=true,.pe={memory},.ni={.cpu=3}};
+  struct wiphy wiphy={};struct ieee80211_hw hw={&wiphy};struct ieee80211_vif vif[3]={};
+  struct rtl_ax_ap radio={.tx=&tx,.hw=&hw,.ap_vif=&vif[1],.ap_started=true,.monitor_started=true,
+                           .secondary={.started=true,.vif=&vif[2]}};
+  active_radio=&radio;active_fe=&fe;active_tx=&tx;radio.peer_mbid[2]=true;
+  init(&fe.ports);init(&fe.flows);init(&fe.wifi_peers);fe.memory=actions;
+  for(unsigned i=1;i<=2;i++){
+   vif[i].wdev.netdev=&dev[i];dev[i].port_id=port[i].wifi_id=i==1?1:60;
+   dev[i].dev_addr[0]=2;dev[i].dev_addr[5]=i+10;
+   port[i].netdev=&dev[i];port[i].destination=16;list_add_tail(&port[i].list,&fe.ports);
+   flow[i].output=&port[i];flow[i].installed=true;flow[i].hash_index=i-1;flow[i].crc16=i+99;
+   flow[i].destination[0]=2;flow[i].destination[5]=i;list_add_tail(&flow[i].list,&fe.flows);
+   memcpy(memory+0xe400+i*8,flow[i].destination,6);put_unaligned_le32(BIT(16),memory+0xd010+i*32);
+   tx.peer_authorized[i]=radio.peer_authorized[i]=true;radio.tx_ba[i].aggregation[0]=64;
+   radio.security_roles[i].valid=1;
+  }
+  /* Fail the AP1 cache flush after AP0 succeeds. Keep both original ports on retry. */
+  fail_index=1;fail_stage=2;rtl_ax_offload_work(&wiphy,&radio.offload_work);
+  assert(tx.peer_offloaded[1]&&!tx.peer_offloaded[2]&&radio.offload_retry);
+  assert(rtl_ax_tx_ni_peer(&tx,&dev[1],2)==-ENODEV);
+  fail_stage=0;rtl_ax_offload_work(&wiphy,&radio.offload_work);
+  for(unsigned i=1;i<=2;i++){
+   assert(tx.peer_offloaded[i]&&dev[i].references==1);
+   assert(!memcmp(memory+RTL_AX_TX_PEER_BSS+i*8,dev[i].dev_addr,6));
+   assert(memory[RTL_AX_TX_PEER_BSS+i*8+6]==dev[i].port_id);
+   assert(fe_wifi_peer(&fe,&port[i],flow[i].destination)->destination==19);
+   assert(!fe_wifi_peer(&fe,&port[3-i],flow[i].destination));
+   assert(rtl_ax_tx_ni_peer(&tx,&dev[3-i],i)==-ENODEV);
+  }
+  unsigned last=3-first;
+  assert(!rtl_ax_tx_ni_retire_peer(&tx,first));
+  assert(!dev[first].references&&dev[last].references==1&&tx.ni.route_dev==&dev[last]);
+  assert(!memory[RTL_AX_TX_PEER_BSS+first*8+6]&&tx.ni.route_peers[last]);
+  assert(((actions[first-1][0]>>8)&1023)==16&&((actions[last-1][0]>>8)&1023)==19);
+  assert(!rtl_ax_tx_ni_retire_peer(&tx,last));
+  assert(!tx.ni.active&&!tx.ni.route_dev&&!dev[last].references&&fe.wifi_peers.next==&fe.wifi_peers);
+ }
+ puts("Dual AP FE: per-port publish, cache timeout, retry, cross-port rejection and both removal orders passed");
  {
-  u8 memory[0x20000]={};
+  u8 memory[0x80000]={};
   struct rtl_ax_tx tx={.pe_active=true,.pe={memory}};
   struct wiphy wiphy={};struct ieee80211_hw hw={&wiphy};struct ieee80211_vif vif={};
   struct rtl_ax_ap radio={.tx=&tx,.hw=&hw,.ap_vif=&vif,.ap_started=true,.monitor_started=true};
@@ -282,11 +324,13 @@ tx = read('wireless/realtek/rtl_ax_ap/tx.c')
 code = common + ''.join(function(fe, n) for n in ('fe_port', 'fe_wifi_client', 'fe_wifi_peer', 'rtl_fe_wifi_peer_route'))
 code += r'''
 static int rtl9617c_wifi_peer_route(struct net_device *dev,const u8 *mac,unsigned route){
- assert(get_unaligned_le32(active_tx->pe.memory+0x11a04)==!!route);
- if(route)assert(active_tx->ni.route_peers[1]);
+ unsigned id=mac==active_tx->pe.memory+0xe410?2:1;
+ assert(get_unaligned_le32(active_tx->pe.memory+0x11a00+id*4)==!!route);
+ assert(dev==active_tx->ni.peer_dev[id]);
+ if(route)assert(active_tx->ni.route_peers[id]);
  return rtl_fe_wifi_peer_route(active_fe,dev,mac,route);}
 '''
-code += function(ni, 'ni_runtime_pause') + function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'rtl_ax_tx_ni_peer') + function(ni, 'rtl_ax_tx_ni_cleanup') + function(ni, 'ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_ba')
+code += function(ni, 'ni_runtime_pause') + function(ni, 'ni_bind_peer') + function(ni, 'ni_unbind_peer') + function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'rtl_ax_tx_ni_peer') + function(ni, 'rtl_ax_tx_ni_cleanup') + function(ni, 'ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_ba')
 code += function(tx, 'rtl_ax_tx_ni_activity') + function(tx, 'rtl_ax_tx_peer_authorized')
 if 'bool rtl_ax_tx_peer_security(' in tx:
     code += function(tx, 'rtl_ax_tx_peer_security')
@@ -304,6 +348,6 @@ with tempfile.TemporaryDirectory(prefix='wifi-offload-transaction-') as director
     c, exe = Path(directory) / 'test.c', Path(directory) / 'test'
     c.write_text(code)
     subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
-                    '-fsanitize=address,undefined', '-I' + str(root / base / 'ethernet/realtek'),
+                    '-fsanitize=address,undefined', '-I' + str(root / base / 'ethernet/realtek'), '-I' + str(root / base / 'wireless/realtek/rtl_ax_ap'),
                     str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'codex/tyfza1-rc3-wifi2']
 
 permissions:
   contents: read
@@ -41,6 +41,7 @@ jobs:
           python3 scripts/test_radio_ni_retire_flush.py
           python3 scripts/test_wifi_ni_retirement.py
           python3 scripts/test_radio_rx_ba_cleanup.py
+          python3 scripts/test_rx_uplink_sync.py
           python3 tools/test_wifi_rx_ba_sessions.py
           python3 scripts/test_wifi_offload_transaction.py
           python3 scripts/test_radio_key_cleanup.py
@@ -65,4 +66,5 @@ jobs:
           artifacts/pe-test-env/bin/python scripts/test_pe_cpu_epp_gate.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_sta_rx.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_sta_tx.py artifacts/pe-check
+          artifacts/pe-test-env/bin/python scripts/test_pe_wifi_bss.py artifacts/pe-check
           artifacts/pe-test-env/bin/python scripts/test_pe_host_headers.py artifacts/pe-check/pe-tx.bin

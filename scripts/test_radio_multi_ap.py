@@ -26,8 +26,8 @@ assert function(monitor, 'rtl_ax_station_add').count('rtl_ax_secondary_cam(cam)'
 assert 'rtl_ax_secondary_cmac(cmac)' in function(monitor, 'rtl_ax_ba_cmac')
 assert 'rtl_ax_secondary_cam(cam)' in function(monitor, 'rtl_ax_station_release')
 assert 'RTL_AX_SECONDARY_ID' in function(monitor, 'rtl_ax_monitor_tx')
-assert 'secondary.vif' in function(monitor, 'rtl_ax_net_setup_tc')
-assert 'secondary.vif' in function(monitor, 'rtl_ax_net_fill_forward_path')
+assert 'secondary.vif' not in function(monitor, 'rtl_ax_net_setup_tc')
+assert 'secondary.vif' not in function(monitor, 'rtl_ax_net_fill_forward_path')
 code = r"""
 #include <assert.h>
 #include <stdlib.h>
@@ -75,7 +75,11 @@ struct ieee80211_sta_he_cap {bool has_he;struct {u8 mac_cap_info[6],phy_cap_info
 #include "beacon.h"
 struct ieee80211_bss_conf {unsigned beacon_int,dtim_period;bool enable_beacon;};
 struct ieee80211_vif {u8 addr[6];unsigned type,offload_flags;struct ieee80211_bss_conf bss_conf;};
-struct ieee80211_sta;struct ieee80211_key_conf;struct ieee80211_tx_queue_params;
+#define IEEE80211_KEY_FLAG_PAIRWISE BIT(0)
+#define ENOLINK 67
+struct ieee80211_sta {struct rtl_ax_station drv_priv[1];};
+struct ieee80211_key_conf {unsigned flags;};
+struct ieee80211_tx_queue_params;
 enum set_key_cmd { SET_KEY, DISABLE_KEY };
 """
 code += pci[pci.index('struct rtl_ax_secondary {'):pci.index('struct rtl_ax_ap {')]
@@ -179,6 +183,16 @@ static void exercise(unsigned chip){
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,NULL,NULL)==1&&!primary_keys);
  assert(!rtl_ax_multi_set_key(&hw,DISABLE_KEY,&b,NULL,NULL)&&!primary_keys);
  assert(rtl_ax_multi_set_key(&hw,SET_KEY,&a,NULL,NULL)==1&&primary_keys==1);
+ struct ieee80211_key_conf pair={.flags=IEEE80211_KEY_FLAG_PAIRWISE},group={0};
+ struct ieee80211_sta sta={.drv_priv={{.macid=3}}};
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-ENOLINK);
+ r.peer_mbid[3]=true;
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&group)==1&&primary_keys==1);
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==2&&primary_keys==2);
+ assert(rtl_ax_multi_set_key(&hw,DISABLE_KEY,&b,&sta,&pair)==3&&primary_keys==3);
+ r.peer_mbid[3]=false;
+ sta.drv_priv[0].macid=127;
+ assert(rtl_ax_multi_set_key(&hw,SET_KEY,&b,&sta,&pair)==-ENOLINK);
  assert(rtl_ax_multi_conf_tx(&hw,&a,0,0,NULL)==42&&!rtl_ax_multi_conf_tx(&hw,&b,0,0,NULL));
  beacons=0;conf->enable_beacon=false;rtl_ax_multi_bss_info_changed(&hw,&b,conf,3);
  assert(!(regs[0xc568]&2)&&beacons==1&&!primary_changes);

@@ -43,7 +43,8 @@ typedef uint32_t u32;
 #define RTL_AX_H2C_CMD 0
 #define RTL_AX_AP_TRANSPORT_H
 static void rtl_ax_store32(void *p,u32 v) {memcpy(p,&v,4);}
-struct net_device {int unused;};
+#define ETH_ALEN 6
+struct net_device {u8 dev_addr[6];};
 struct pci_dev {void *radio;};
 struct rtl_ax_tx {
  bool running,pe_active,paused,peer_authorized[128],peer_offloaded[128];
@@ -51,7 +52,7 @@ struct rtl_ax_tx {
  struct pci_dev *pdev;
  void *rx;
  struct {void *memory;} pe;
- struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;void *vp,*regs;struct net_device *route_dev;
+ struct {bool active,retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;void *vp,*regs;struct net_device *route_dev,*peer_dev[128];
   unsigned route_macid,route_tim[128];int ps_work,cpu;} ni;
 };
 struct rtl_ax_ap {struct rtl_ax_tx *tx;};
@@ -115,7 +116,7 @@ static int rtl_ax_tx_pause(struct rtl_ax_tx *tx) {pause_calls++;tx->paused=true;
 static bool rtl_ax_rx_uplink_active(void *rx,unsigned id){(void)rx;return rx_active[id];}
 static void rtl_ax_rx_uplink_disable(void *rx,unsigned id){(void)rx;rx_active[id]=false;}
 static void rtl_ax_rx_uplink_retire(void *rx,unsigned id){(void)rx;rx_retired[id]++;}
-static void rtl_ax_rx_uplink_enable(void *rx,unsigned id){(void)rx;rx_active[id]=true;}
+static void rtl_ax_rx_uplink_enable(void *rx,unsigned id,unsigned wifi){(void)rx;assert(wifi==3);rx_active[id]=true;}
 static int rtl9617c_wifi_id(struct net_device *dev){(void)dev;return 3;}
 static int ni_uplink_start(struct rtl_ax_tx *tx,unsigned id){assert(tx->ni.active && id==3);return 0;}
 static void rtl_ax_tx_open(struct rtl_ax_tx *tx) {tx->paused=false;}
@@ -147,7 +148,7 @@ int main(void) {
   struct rtl_ax_ap radio={.tx=&tx};pdev.radio=&radio;current=&tx;
   memset(pending,0,sizeof(pending));memset(drop_mask,0,sizeof(drop_mask));memset(withdrawn,0,sizeof(withdrawn));
   drop_calls=pause_calls=poll_calls=0;fail_drop=failure==1;withhold_rpq=failure==2;fail_withdraw=failure==3;withhold_fence=failure==4;
-  tx.ni.active=true;tx.ni.route_dev=&dev;tx.ni.route_macid=1;
+  tx.ni.active=true;ni_bind_peer(&tx,1,&dev,3);tx.ni.route_macid=1;
   tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
   memset(registers,0,sizeof(registers));
   if(other) {
@@ -155,7 +156,7 @@ int main(void) {
    put_unaligned_le32(32760,memory+EPP_CONSUMERS+28);
   }
   tx.ni.route_peers[1]=tx.peer_offloaded[1]=true;
-  tx.ni.route_peers[2]=other;
+  tx.ni.route_peers[2]=other;if(other)ni_bind_peer(&tx,2,&dev,3);
   memory[0xe408]=1;memory[0xe410]=2;
   put_unaligned_le32(1,memory+0x11a04);put_unaligned_le32(other,memory+0x11a08);
   pending[1]=(!other && failure==2)?8:5;tick();
@@ -233,10 +234,10 @@ int main(void) {
   memset(pending,0,sizeof(pending));memset(drop_mask,0,sizeof(drop_mask));memset(withdrawn,0,sizeof(withdrawn));
   memset(rx_active,0,sizeof(rx_active));memset(rx_retired,0,sizeof(rx_retired));
   fail_drop=fail_withdraw=withhold_rpq=withhold_fence=0;published=drop_calls=0;
-  tx.ni.active=true;tx.ni.route_dev=&dev;tx.ni.regs=registers;tx.ni.cpu=3;
+  tx.ni.active=true;ni_bind_peer(&tx,1,&dev,3);tx.ni.regs=registers;tx.ni.cpu=3;
   memset(registers,0,sizeof(registers));
   tx.ni.route_peers[1]=tx.peer_offloaded[1]=rx_active[1]=true;
-  rx_active[2]=other_rx;memory[0xe408]=1;memory[0xe410]=2;
+  rx_active[2]=other_rx;if(other_rx)ni_bind_peer(&tx,2,&dev,3);memory[0xe408]=1;memory[0xe410]=2;
   put_unaligned_le32(1,memory+0x11a04);put_unaligned_le32(BIT(16),memory+0xd030);
   pending[1]=5;tick();
   assert(!rtl_ax_tx_ni_retire_ba(&tx,1));
@@ -262,9 +263,9 @@ int main(void) {
   memset(rx_active,0,sizeof(rx_active));memset(rx_retired,0,sizeof(rx_retired));memset(registers,0,sizeof(registers));
   fail_drop=fail_withdraw=fail_release=withhold_fence=0;withhold_rpq=true;
   release_calls=drop_calls=pause_calls=poll_calls=published=0;
-  tx.ni.active=true;tx.ni.route_dev=&dev;tx.ni.route_macid=1;tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
+  tx.ni.active=true;ni_bind_peer(&tx,1,&dev,3);tx.ni.route_macid=1;tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
   tx.ni.route_peers[1]=tx.peer_offloaded[1]=rx_active[1]=true;
-  rx_active[2]=other!=0;tx.ni.route_peers[2]=other>=2;
+  rx_active[2]=other!=0;if(other)ni_bind_peer(&tx,2,&dev,3);tx.ni.route_peers[2]=other>=2;
   if(other>=2){registers[0x7060/4]=24;registers[0x707c/4]=8;put_unaligned_le32(32760,memory+EPP_CONSUMERS+28);}
   memory[0xe408]=1;memory[0xe410]=2;put_unaligned_le32(1,memory+0x11a04);put_unaligned_le32(other!=0,memory+0x11a08);
   pending[1]=8;tick();assert(rtl_ax_tx_ni_retire_ba(&tx,1)==-ETIMEDOUT);
@@ -297,7 +298,7 @@ int main(void) {
   memset(rx_active,0,sizeof(rx_active));memset(registers,0,sizeof(registers));
   fail_drop=fail_withdraw=withhold_rpq=withhold_fence=0;fail_release=failures;
   release_calls=drop_calls=pause_calls=poll_calls=0;
-  tx.ni.active=true;tx.ni.route_dev=&dev;tx.ni.route_macid=1;tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
+  tx.ni.active=true;ni_bind_peer(&tx,1,&dev,3);tx.ni.route_macid=1;tx.ni.regs=registers;tx.ni.vp=registers;tx.ni.cpu=3;
   tx.ni.route_peers[1]=!rx_only;tx.peer_offloaded[1]=rx_active[1]=true;
   memory[0xe408]=1;put_unaligned_le32(!rx_only,memory+0x11a04);pending[1]=rx_only?0:8;tick();
   for(unsigned n=0;n<failures;n++) {
@@ -324,7 +325,7 @@ drop = function(pci, 'rtl_ax_mac_drop_peer') if 'int rtl_ax_mac_drop_peer(' in p
 with tempfile.TemporaryDirectory(prefix='ni-retire-flush-') as directory:
     source, binary = Path(directory) / 'test.c', Path(directory) / 'test'
     source.write_text(common + function((driver / 'role.h').read_text(), 'rtl_ax_station_drop') + drop +
-                      function(ni, 'ni_runtime_pause') + function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'ni_peer_fence') + function(ni, 'ni_peer_idle') +
+                      function(ni, 'ni_runtime_pause') + function(ni, 'ni_bind_peer') + function(ni, 'ni_unbind_peer') + function(ni, 'rtl_ax_tx_ni_route') + function(ni, 'ni_peer_fence') + function(ni, 'ni_peer_idle') +
                       function(ni, 'ni_retire_peer') + function(ni, 'rtl_ax_tx_ni_retire_peer') +
                       function(ni, 'rtl_ax_tx_ni_retire_key') + function(ni, 'rtl_ax_tx_ni_retire_ba') + function(ni, 'rtl_ax_tx_ni_peer') +
                       function(ni, 'rtl_ax_tx_ni_cleanup') + test)

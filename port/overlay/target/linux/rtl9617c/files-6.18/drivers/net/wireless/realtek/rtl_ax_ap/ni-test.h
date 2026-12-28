@@ -437,6 +437,45 @@ static int ni_test_prepare(struct rtl_ax_tx *tx, unsigned int macid)
 	return 0;
 }
 
+/* ni_test_lock serializes publication and withdrawal. Keep the original
+ * device across FE errors, BA-only retirement and late RPQ completions. */
+static void ni_bind_peer(struct rtl_ax_tx *tx, unsigned int macid,
+	struct net_device *dev, unsigned int id)
+{
+	u8 *slot = tx->pe.memory + RTL_AX_TX_PEER_BSS + macid * 8;
+
+	if (tx->ni.peer_dev[macid]) return;
+	dev_hold(dev);
+	tx->ni.peer_dev[macid] = dev;
+	if (!tx->ni.route_dev) {
+		tx->ni.route_dev = dev;
+		WRITE_ONCE(tx->ni.route_macid, macid);
+	}
+	memcpy(slot, dev->dev_addr, ETH_ALEN);
+	slot[6] = id;
+	dma_wmb();
+}
+
+static void ni_unbind_peer(struct rtl_ax_tx *tx, unsigned int macid)
+{
+	struct net_device *dev = tx->ni.peer_dev[macid];
+
+	if (!dev) return;
+	tx->ni.peer_dev[macid] = NULL;
+	memset(tx->pe.memory + RTL_AX_TX_PEER_BSS + macid * 8, 0, 8);
+	if (tx->ni.route_macid == macid) {
+		tx->ni.route_dev = NULL;
+		WRITE_ONCE(tx->ni.route_macid, 0);
+		for (unsigned int i = 1; i < 128; i++) {
+			if (!tx->ni.peer_dev[i]) continue;
+			tx->ni.route_dev = tx->ni.peer_dev[i];
+			WRITE_ONCE(tx->ni.route_macid, i);
+			break;
+		}
+	}
+	dev_put(dev);
+}
+
 static int ni_test_remove(struct rtl_ax_tx *tx)
 {
 	int ret;
@@ -445,7 +484,10 @@ static int ni_test_remove(struct rtl_ax_tx *tx)
 	if (tx->ni.route_dev) rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
 	if (!tx->ni.active) return 0;
 	ret = ni_test_release(tx);
-	if (!ret) return rtl_ax_tx_pause(tx);
+	if (!ret) {
+		for (i = 1; i < 128; i++) ni_unbind_peer(tx, i);
+		return rtl_ax_tx_pause(tx);
+	}
 	/* PCIe DMA is already closed by radio teardown. Stop NI publication
 	 * before releasing the PE mailbox, its IRQ action, or the EPP memory. */
 	writel(readl(tx->ni.regs + 0x6108) & ~BIT(tx->ni.cpu), tx->ni.regs + 0x6108);
@@ -492,7 +534,7 @@ static int ni_test_remove(struct rtl_ax_tx *tx)
 		}
 	}
 	ni_restore_registers(tx);
-	if (tx->ni.route_dev) { dev_put(tx->ni.route_dev); tx->ni.route_dev = NULL; }
+	for (i = 1; i < 128; i++) ni_unbind_peer(tx, i);
 	if (tx->ni.test_memory) dma_free_coherent(tx->dma_device, TEST_MEMORY_BYTES, tx->ni.test_memory, tx->ni.test_dma);
 	iounmap(tx->ni.dma); iounmap(tx->ni.regs);
 	tx->ni.active = tx->ni.vp_active = false;
@@ -504,7 +546,7 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 {
 	u32 status;
 	unsigned int i;
-	int ret = 0;
+	int id, ret = 0;
 
 	if (!tx->pe_active || macid >= 128) return -EINVAL;
 	mutex_lock(&ni_test_lock);
@@ -530,7 +572,7 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 			if (!tx->ni.route_peers[i]) continue;
 			put_unaligned_le32(0, tx->pe.memory + 0x11a00 + i * 4);
 			dma_wmb();
-			ret = rtl9617c_wifi_peer_route(tx->ni.route_dev, tx->pe.memory + 0xe400 + i * 8, false);
+			ret = rtl9617c_wifi_peer_route(tx->ni.peer_dev[i], tx->pe.memory + 0xe400 + i * 8, false);
 			if (ret) goto unlock;
 		}
 		/* FE no longer submits this peer. Return its queued, unsent BIDs even
@@ -562,13 +604,14 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 			WRITE_ONCE(tx->ni.route_peers[i], false);
 			WRITE_ONCE(tx->peer_offloaded[i], false);
 			put_unaligned_le32(0, tx->pe.memory + 0x11a00 + i * 4);
+			ni_unbind_peer(tx, i);
 		}
-		WRITE_ONCE(tx->ni.route_macid, 0);
-		dev_put(tx->ni.route_dev); tx->ni.route_dev = NULL;
 		WRITE_ONCE(tx->ni.retire_quiescing, false);
 		goto unlock;
 	}
 	if (tx->ni.active || tx->ni.route_dev) { ret = -EBUSY; goto unlock; }
+	id = rtl9617c_wifi_id(netdev);
+	if (id <= 0 || id > 60) { ret = -ENODEV; goto unlock; }
 	if (!(get_unaligned_le32(tx->pe.memory + 0xd000 + macid * 32 + 16) & BIT(16))) {
 		ret = -ENOLINK; goto unlock;
 	}
@@ -583,8 +626,7 @@ int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned
 	tx->ni_reports = tx->ni_failed = 0;
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 300);
 	put_unaligned_le32(0, tx->pe.memory + PE_PROBE_MAILBOX + 304);
-	dev_hold(netdev); tx->ni.route_dev = netdev;
-	WRITE_ONCE(tx->ni.route_macid, macid);
+	ni_bind_peer(tx, macid, netdev, id);
 	memset(tx->ni.route_tim, 0, sizeof(tx->ni.route_tim));
 	rtl_ax_tx_open(tx);
 	schedule_work(&tx->ni.ps_work);
@@ -605,19 +647,28 @@ int rtl_ax_tx_ni_peer(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned 
 	int id, ret;
 	/* Preserve the active retirement fence; existing peers keep their routes. */
 	if (READ_ONCE(tx->ni.retire_quiescing)) return -EAGAIN;
-	if (!tx->pe_active || (READ_ONCE(tx->peer_offloaded[macid]) &&
-	    READ_ONCE(tx->ni.route_peers[macid]))) return 0;
+	if (!macid || macid >= 128) return -EINVAL;
+	if (!tx->pe_active) return 0;
+	if (READ_ONCE(tx->peer_offloaded[macid]) && READ_ONCE(tx->ni.route_peers[macid]))
+		return READ_ONCE(tx->ni.peer_dev[macid]) == netdev ? 0 : -ENODEV;
 	if (!(get_unaligned_le32(tx->pe.memory + 0xd000 + macid * 32 + 16) & BIT(16))) return -ENOLINK;
 	id = rtl9617c_wifi_id(netdev);
-	if (id < 0) return id;
+	if (id <= 0 || id > 60) return -ENODEV;
 	if (!tx->ni.active) {
 		ret = rtl_ax_tx_ni_route(tx, netdev, macid);
 		if (ret) return ret;
 	}
 	mutex_lock(&ni_test_lock);
 	if (tx->ni.retire_quiescing) { mutex_unlock(&ni_test_lock); return -EAGAIN; }
+	if (tx->ni.peer_dev[macid] &&
+	    (tx->ni.peer_dev[macid] != netdev ||
+	     *((u8 *)tx->pe.memory + RTL_AX_TX_PEER_BSS + macid * 8 + 6) != id)) {
+		mutex_unlock(&ni_test_lock);
+		return -ENODEV;
+	}
 	ret = ni_uplink_start(tx, id);
 	if (ret) { mutex_unlock(&ni_test_lock); return ret; }
+	ni_bind_peer(tx, macid, netdev, id);
 	put_unaligned_le32(1, tx->pe.memory + 0x11a00 + macid * 4);
 	dma_wmb();
 	/* Own the prepared path before FE can publish even its first rule.
@@ -626,7 +677,7 @@ int rtl_ax_tx_ni_peer(struct rtl_ax_tx *tx, struct net_device *netdev, unsigned 
 	ret = rtl9617c_wifi_peer_route(netdev, tx->pe.memory + 0xe400 + macid * 8, 16 + tx->ni.cpu);
 	if (!ret) {
 		WRITE_ONCE(tx->peer_offloaded[macid], true);
-		rtl_ax_rx_uplink_enable(tx->rx, macid);
+		rtl_ax_rx_uplink_enable(tx->rx, macid, id);
 	}
 	mutex_unlock(&ni_test_lock);
 	return ret ? ret : 1;
@@ -719,7 +770,7 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 			/* Do not replace the first peer's fence. Withdraw this peer's
 			 * FE route now, and complete its teardown after the first one. */
 			mutex_lock(&ni_test_lock);
-			ret = rtl9617c_wifi_peer_route(tx->ni.route_dev,
+			ret = rtl9617c_wifi_peer_route(tx->ni.peer_dev[macid],
 					tx->pe.memory + 0xe400 + macid * 8, false);
 			mutex_unlock(&ni_test_lock);
 			return ret ? ret : -EAGAIN;
@@ -730,7 +781,7 @@ static int ni_retire_peer(struct rtl_ax_tx *tx, unsigned int macid, bool keep_rx
 		    rtl_ax_rx_uplink_active(tx->rx, i))) break;
 	if (!keep_rx && i == 128) return rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
 	mutex_lock(&ni_test_lock);
-	ret = rtl9617c_wifi_peer_route(tx->ni.route_dev, tx->pe.memory + 0xe400 + macid * 8, false);
+	ret = rtl9617c_wifi_peer_route(tx->ni.peer_dev[macid], tx->pe.memory + 0xe400 + macid * 8, false);
 	if (ret) goto unlock;
 	ret = ni_runtime_pause(tx);
 	if (ret) goto unlock;
@@ -757,13 +808,18 @@ complete:
 	ni_test_buffered(tx, macid, false);
 	tx->ni.route_tim[macid] = 0;
 	WRITE_ONCE(tx->ni.retire_quiescing, false);
+	if (!keep_rx) {
+		for (i = 1; i < 128; i++)
+			if (tx->ni.route_peers[i] || rtl_ax_rx_uplink_active(tx->rx, i)) break;
+		if (i == 128) {
+			/* The last reference belongs to the fallible global drain. */
+			mutex_unlock(&ni_test_lock);
+			return rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
+		}
+		ni_unbind_peer(tx, macid);
+	}
 unlock:
 	mutex_unlock(&ni_test_lock);
-	if (!ret && !keep_rx) {
-		for (i = 1; i < 128; i++)
-			if (READ_ONCE(tx->ni.route_peers[i]) || rtl_ax_rx_uplink_active(tx->rx, i)) break;
-		if (i == 128) ret = rtl_ax_tx_ni_route(tx, tx->ni.route_dev, 0);
-	}
 	return ret;
 }
 

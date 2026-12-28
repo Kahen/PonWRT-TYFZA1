@@ -5,7 +5,7 @@ set -eu
 for role in /sys/class/ieee80211/*/device/radio_role; do
 	[ -r "$role" ] || continue
 	phy=${role%/device/radio_role}
-	awk -v phy="${phy##*/}" '/^secondary_started=/ {print phy, $0}' "$role"
+	awk -v phy="${phy##*/}" '/^(secondary_started|bss)=/ {print phy, $0}' "$role"
 done
 iw dev | awk '
 	/^phy#/ {phy=$1; sub("#", "", phy)}

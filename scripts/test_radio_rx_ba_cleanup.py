@@ -57,7 +57,7 @@ static int ieee80211_start_tx_ba_session(struct ieee80211_sta *sta,unsigned tid,
 { (void)sta;(void)tid;(void)timeout;assert(0);return 0; }
 static u32 rtl_ax_tx_ni_activity(int tx,unsigned macid,unsigned tid){(void)tx;(void)macid;(void)tid;return 0;}
 struct rtl_ax_ap {
- bool peer_mbid[128];
+ bool peer_mbid[128];struct {bool started;struct ieee80211_vif *vif;} secondary;
  struct ieee80211_hw *hw;
  struct {unsigned macid,tid,cam;bool valid,deleting;}rx_ba[128*8];
  unsigned rx_ba_stopped;int rx_ba_result,tx,rx;
@@ -93,7 +93,7 @@ static int rtl_ax_tx_ni_peer(int tx,int dev,unsigned id){(void)tx;(void)dev;asse
 stop = source.split("case IEEE80211_AMPDU_RX_STOP:\n", 1)[1].split("\n\t}\n", 1)[0]
 common += function("rtl_ax_rx_ba_remove")
 common += "\nstatic int stop(struct rtl_ax_ap *radio,struct ieee80211_hw *hw,struct rtl_ax_station *station,struct params *params){unsigned i;int ret;\n" + stop + "\n}\n"
-common += function("rtl_ax_cleanup_work") + function("rtl_ax_offload_work")
+common += function("rtl_ax_peer_vif") + function("rtl_ax_cleanup_work") + function("rtl_ax_offload_work")
 common += r"""
 int main(void){
  struct wiphy w={0};struct ieee80211_hw hw={&w};struct rtl_ax_station sta={.macid=7};struct params p={3};

@@ -56,7 +56,7 @@ bool rtl_ax_rx_uplink_active(struct rtl_ax_rx *rx, unsigned int macid)
 		(get_unaligned_le32(rx->uplink_states + 0x10000 + macid * 4) & BIT(31));
 }
 
-void rtl_ax_rx_uplink_enable(struct rtl_ax_rx *rx, unsigned int macid)
+void rtl_ax_rx_uplink_enable(struct rtl_ax_rx *rx, unsigned int macid, unsigned int wifi_id)
 {
 	mutex_lock(&rx->uplink_lock);
 	if (rx->keys[macid] && rx->uplink_wifi_id) {
@@ -67,7 +67,7 @@ void rtl_ax_rx_uplink_enable(struct rtl_ax_rx *rx, unsigned int macid)
 			rx->uplink_pending_tids[macid] = 0;
 		}
 		dma_wmb();
-		put_unaligned_le32(BIT(31) | rx->uplink_wifi_id << 8 | rx->keys[macid]->keyidx |
+		put_unaligned_le32(BIT(31) | wifi_id << 8 | rx->keys[macid]->keyidx |
 			(u32)rx->uplink_trigger_tids[macid] << 16,
 			rx->uplink_states + 0x10000 + macid * 4);
 	}
@@ -89,13 +89,10 @@ void rtl_ax_rx_uplink_peer(struct rtl_ax_rx *rx, unsigned int wifi_id, struct ie
 	rx->uplink_wifi_id = wifi_id;
 	rx->hw = hw;
 	for (macid = 1; macid < 128; macid++) {
-		struct ieee80211_key_conf *key = rx->keys[macid];
+		/* Enable only after the FE accepted this peer's own interface. */
+		put_unaligned_le32(0, rx->uplink_states + 0x10000 + macid * 4);
 		for (unsigned int tid = 0; tid < 16; tid++)
 			put_unaligned_le32(0, rx->uplink_states + (macid * 16 + tid) * 32);
-		if (key && get_unaligned_le32(rx->rpq_memory + 0x11a00 + macid * 4))
-			put_unaligned_le32(BIT(31) | wifi_id << 8 | key->keyidx |
-			(u32)rx->uplink_trigger_tids[macid] << 16,
-			rx->uplink_states + 0x10000 + macid * 4);
 	}
 	dma_wmb();
 	put_unaligned_le32(rx->uplink_states_dma, rx->pe.memory + 0x21a8);
@@ -136,8 +133,11 @@ static void rtl_ax_rx_uplink_sync(struct rtl_ax_rx *rx)
 	for (macid = 1; macid < 128; macid++) {
 		struct ieee80211_key_conf *key = rx->keys[macid];
 		struct ieee80211_sta *sta;
+		u8 *local = rx->rpq_memory + RTL_AX_TX_PEER_BSS + macid * 8;
+
 		if (!key) continue;
-		sta = ieee80211_find_sta_by_ifaddr(rx->hw, rx->rpq_memory + 0xe400 + macid * 8, NULL);
+		sta = ieee80211_find_sta_by_ifaddr(rx->hw, rx->rpq_memory + 0xe400 + macid * 8,
+			local[6] ? local : NULL);
 		for (tid = 0; sta && tid < 16; tid++) {
 			u8 *state = rx->uplink_states + (macid * 16 + tid) * 32;
 			struct rtl_ax_shortcut_seen *seen = &rx->uplink_seen[macid][tid];
@@ -211,9 +211,12 @@ static void rtl_ax_rx_uplink_seed(struct rtl_ax_rx *rx, const struct rtl_ax_rx_p
 	for (macid = 1; macid < 128; macid++)
 		if (rx->keys[macid] && !memcmp(frame + 10, memory + 0xe400 + macid * 8, 6)) break;
 	if (macid == 128) goto unlock;
+	/* A fallback frame for another BSS must not seed this peer's PN/BA. */
+	if (memory[RTL_AX_TX_PEER_BSS + macid * 8 + 6] &&
+	    memcmp(frame + 4, memory + RTL_AX_TX_PEER_BSS + macid * 8, 6)) goto unlock;
 	rx->uplink_pending_tids[macid] |= BIT(tid);
 	local_bh_disable(); rcu_read_lock();
-	sta = ieee80211_find_sta_by_ifaddr(rx->hw, frame + 10, NULL);
+	sta = ieee80211_find_sta_by_ifaddr(rx->hw, frame + 10, frame + 4);
 	if (!sta || !rtl_ax_rx_uplink_publish(rx, sta, rx->keys[macid], macid, tid))
 		put_unaligned_le32(0, rx->uplink_states + (macid * 16 + tid) * 32);
 	rcu_read_unlock(); local_bh_enable();

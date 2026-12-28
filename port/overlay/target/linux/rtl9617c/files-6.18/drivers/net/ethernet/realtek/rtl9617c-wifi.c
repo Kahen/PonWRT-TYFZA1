@@ -201,24 +201,6 @@ static void wifi_del(struct rtl_wifi_port *port)
 	kvfree_rcu_mightsleep(port);
 }
 
-/* The native PE stores a single transmitter address per radio. RTNL
- * serializes interface opens. Recheck at UP because hostapd can register
- * both netdevs before opening either of them. */
-static bool wifi_secondary_ap(struct net_device *dev)
-{
-	struct net_device *other;
-
-	for_each_netdev(dev_net(dev), other) {
-		struct wireless_dev *wdev = other->ieee80211_ptr;
-
-		if (other != dev && netif_running(other) && wdev &&
-		    wdev->wiphy == dev->ieee80211_ptr->wiphy &&
-		    wdev->iftype == NL80211_IFTYPE_AP)
-			return true;
-	}
-	return false;
-}
-
 static int wifi_event(struct notifier_block *notifier, unsigned long event, void *ptr)
 {
 	struct net_device *netdev = netdev_notifier_info_to_dev(ptr);
@@ -228,8 +210,7 @@ static int wifi_event(struct notifier_block *notifier, unsigned long event, void
 
 	if (!netdev->ieee80211_ptr)
 		return NOTIFY_DONE;
-	supported = (netdev->ieee80211_ptr->iftype == NL80211_IFTYPE_AP &&
-		     !wifi_secondary_ap(netdev)) ||
+	supported = netdev->ieee80211_ptr->iftype == NL80211_IFTYPE_AP ||
 		netdev->ieee80211_ptr->iftype == NL80211_IFTYPE_STATION;
 	/* A down vif can change type without unregistering. Retire its old NI
 	 * ownership on removal, and before a mesh/monitor vif starts receiving. */

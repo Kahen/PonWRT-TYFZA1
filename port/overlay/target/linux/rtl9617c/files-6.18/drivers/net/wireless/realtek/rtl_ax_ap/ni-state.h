@@ -13,7 +13,8 @@ struct rtl_ax_ni_state {
  bool active, vp_active;
  bool retire_quiescing, retire_keep_rx;
  u8 retire_macid;
- struct net_device *route_dev;
+ /* route_dev aliases one live binding. Each peer holds its own reference. */
+ struct net_device *route_dev, *peer_dev[128];
  unsigned int route_macid;
  u32 route_tim[128];
  u32 ps_seen[2][128];

@@ -2611,16 +2611,35 @@ static ssize_t radio_role_show(struct device *dev,
 	struct device_attribute *attribute, char *buffer)
 {
 	struct rtl_ax_ap *radio = dev_get_drvdata(dev);
-	unsigned int bytes, i;
+	unsigned int routed[2] = {}, rx_ready[2] = {}, bytes, i;
+	u64 down[2] = {}, up[2] = {};
 
+	wiphy_lock(radio->hw->wiphy);
 	bytes = sysfs_emit(buffer, "AP_self_role_stage=%u result=%d receive_acks=%llu done_acks=%llu unmatched_acks=%llu\nCAM=",
 		radio->role_stage, radio->role_result, radio->receive_acks, radio->done_acks, radio->unmatched_acks);
 	for (i = 0; i < sizeof(radio->role_cam); i++)
 		bytes += sysfs_emit_at(buffer, bytes, "%02x", radio->role_cam[i]);
-	return bytes + sysfs_emit_at(buffer, bytes,
+	bytes += sysfs_emit_at(buffer, bytes,
 		"\nsecondary_started=%u role=%u cam=%u result=%d\n",
 		READ_ONCE(radio->secondary.started), READ_ONCE(radio->secondary.role),
 		READ_ONCE(radio->secondary.cam), READ_ONCE(radio->secondary.result));
+	/* Counters belong to MACID slots. Compare deltas with stable peers. */
+	for (i = 1; i < RTL_AX_SECONDARY_ID; i++) {
+		unsigned int bss = radio->peer_mbid[i];
+
+		if (!radio->peer_authorized[i] || !radio->tx || !radio->rx) continue;
+		routed[bss] += rtl_ax_tx_ni_routed(radio->tx, i);
+		rx_ready[bss] += rtl_ax_rx_uplink_active(radio->rx, i);
+		for (unsigned int tid = 0; tid < 8; tid++)
+			down[bss] += rtl_ax_tx_ni_activity(radio->tx, i, tid);
+		up[bss] += rtl_ax_rx_pe_peer_bytes(radio->rx, i);
+	}
+	for (i = 0; i < 2; i++)
+		bytes += sysfs_emit_at(buffer, bytes,
+			"bss=%u ni_routed=%u rx_ready=%u pe_down_packets=%llu pe_up_bytes=%llu\n",
+			i, routed[i], rx_ready[i], down[i], up[i]);
+	wiphy_unlock(radio->hw->wiphy);
+	return bytes;
 }
 static DEVICE_ATTR_RO(radio_role);
 static ssize_t radio_pn_show(struct device *dev,

@@ -26,7 +26,7 @@ typedef uint8_t u8; typedef uint32_t u32;
 #define read_poll_timeout(op,val,cond,delay,timeout,sleep,args...) ({(void)(delay);(void)(timeout);(void)(sleep);(val)=op(args);(cond)?0:-ETIMEDOUT;})
 #define readl_poll_timeout(address,val,cond,delay,timeout) ({(void)(address);(void)(delay);(void)(timeout);(val)=0;(cond)?0:-ETIMEDOUT;})
 struct rx_state {bool active[128];};
-struct rtl_ax_tx {struct rx_state *rx;struct {void *memory;}pe;struct {bool retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;void *route_dev,*vp;unsigned route_tim[128];}ni;bool peer_offloaded[128];void *pdev;};
+struct rtl_ax_tx {struct rx_state *rx;struct {void *memory;}pe;struct {bool retire_quiescing,retire_keep_rx,route_peers[128];u8 retire_macid;void *route_dev,*peer_dev[128],*vp;unsigned route_tim[128];}ni;bool peer_offloaded[128];void *pdev;};
 static bool rtl_ax_rx_uplink_active(struct rx_state *rx,unsigned id){return rx->active[id];}
 static void rtl_ax_rx_uplink_disable(struct rx_state *rx,unsigned id){rx->active[id]=false;}
 static void rtl_ax_rx_uplink_retire(struct rx_state *rx,unsigned id){(void)rx;(void)id;assert(false);}
@@ -44,6 +44,7 @@ static int rtl_ax_tx_ni_route(struct rtl_ax_tx *tx,void *dev,unsigned id) {
 static int ni_runtime_pause(struct rtl_ax_tx *tx) {(void)tx;return 0;}
 static void rtl_ax_tx_open(struct rtl_ax_tx *tx) {(void)tx;}
 static int rtl_ax_tx_rx_retire(struct rtl_ax_tx *tx,unsigned id){(void)tx;(void)id;assert(false);return 0;}
+static void ni_unbind_peer(struct rtl_ax_tx *tx,unsigned id){(void)tx;(void)id;assert(false);}
 static void ni_peer_fence(struct rtl_ax_tx *tx) {(void)tx;assert(false);}
 static int rtl_ax_mac_drop_peer(void *pdev,unsigned id) {(void)pdev;(void)id;assert(false);return 0;}
 static bool ni_peer_idle(struct rtl_ax_tx *tx,unsigned id) {(void)tx;(void)id;return true;}
@@ -51,7 +52,7 @@ static void ni_test_buffered(struct rtl_ax_tx *tx,unsigned id,bool set) {(void)t
 '''
 test = r'''
 int main(void) {
- unsigned char memory[131072]={};struct rx_state rx={0};struct rtl_ax_tx tx={.rx=&rx,.pe={memory}};tx.ni.route_dev=&tx;
+ unsigned char memory[131072]={};struct rx_state rx={0};struct rtl_ax_tx tx={.rx=&rx,.pe={memory}};tx.ni.route_dev=tx.ni.peer_dev[1]=&tx;
  for(unsigned other=0;other<2;other++){
   tx.ni.route_peers[1]=tx.peer_offloaded[1]=true;rx.active[1]=rx.active[2]=true;
   tx.ni.route_peers[2]=other;
