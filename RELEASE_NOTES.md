@@ -1,3 +1,17 @@
+## v0.9.5-i1rc3-fc-wifi1
+
+### TYFZA1 双频多 SSID 测试版
+
+基于 [RC3 Full Cone](https://github.com/Kahen/PonWRT-TYFZA1/releases/tag/tyfza1-0.9.5-i1rc3-fullcone) 开发。保留 PPPoE、VLAN 流表和 Full Cone 改动，不自动修改现有 LAN 分组、WAN、PON 身份或 OpenClash。
+
+- 2.4 GHz 和 5 GHz 各可配置两个同信道 AP，最多四个 SSID，可设置不同密码。需要 DFS 的信道仍限一个 AP。主 AP 保留原有加速路径，副 AP 由 mac80211 软件加密并由 Linux 转发。
+- 在 LuCI 的 **网络 → 无线** 添加接入点，分别选择逻辑网络。要对应不同 LAN 口，先给各网络建立独立网桥。详见[端口绑定和验证步骤](https://github.com/Kahen/PonWRT-TYFZA1/blob/codex/tyfza1-rc3-multi-ssid/docs/multi-ssid.md)。只读命令 `tyfza1-wifi-status` 显示接口、网桥、直接 LAN 口和认证数量。
+- 原版在虚拟环境中复现第二个 AP 启动失败。新驱动回调在模拟芯片应答下通过四 AP 创建、禁用和恢复。独立的虚拟无线测试验证 WPA2、拒绝错误密码和四路网桥分流。**尚未完成真机射频、双向吞吐、端口隔离或硬件卸载性能验收。**
+
+### 升级与回退
+
+已安装兼容 PonWRT 的设备请核对板型和存储布局，优先在备用机测试。建议使用有线管理，事先保存这台设备自己的备份和 RC3 回退固件。切换主 AP 会短暂重建对应频段。退回 RC3 前移除额外 AP。请核对 SHA256SUMS，使用同一次构建的 APK，勿混装 RC3 内核模块或混用两台光猫的备份。
+
 ## v0.9.5-i1rc3-fullcone
 
 ### TYFZA1 有线卸载与 Full Cone NAT 联合测试版
