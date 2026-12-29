@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'codex/tyfza1-rc3-wired-diag']
 
 permissions:
   contents: read
