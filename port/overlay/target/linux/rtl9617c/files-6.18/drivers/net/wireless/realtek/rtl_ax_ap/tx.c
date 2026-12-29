@@ -51,6 +51,7 @@ struct rtl_ax_tx_slot {
 	u8 ring;
 	u8 key_index;
 	u8 macid, tid;
+	u8 local[ETH_ALEN];
 	bool encrypted, pe_sequence, firmware_rate, quota_counted;
 	struct rtl_ax_tx_mapping *mapping;
 };
@@ -809,6 +810,12 @@ int rtl_ax_tx_submit(struct rtl_ax_tx *tx, struct ieee80211_hw *hw,
 	if (ret)
 		return ret;
 	header = (void *)skb->data;
+	/* Completion clears the control union. Preserve the address, never
+	 * the vif pointer, across the asynchronous DMA transaction. */
+	if (info->control.vif)
+		memcpy(slot.local, info->control.vif->addr, ETH_ALEN);
+	else if (!encap)
+		memcpy(slot.local, header->addr2, ETH_ALEN);
 	inline_head = pe_sequence && skb_is_nonlinear(skb) &&
 		skb_headlen(skb) > header_bytes && skb_headlen(skb) <= 128 &&
 		(skb_shinfo(skb)->nr_frags || skb_has_frag_list(skb));
@@ -1145,11 +1152,13 @@ int rtl_ax_tx_report(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, const struct
 	LIST_HEAD(free_list);
 	struct ieee80211_sta *cached_sta = NULL;
 	unsigned int cached_macid = 0;
+	u8 cached_peer[ETH_ALEN], cached_local[ETH_ALEN];
 	unsigned int offset;
 	unsigned long flags;
 
 	/* Defer local TX re-entry until every record in this report is consumed. */
 	local_bh_disable();
+	rcu_read_lock(); /* cached_sta is only valid inside this batch */
 
 	/* Original handle_rx_report@27c1a4: four-byte release records,
 	 * qsel8:12, status13:15, WPseq16:30 (ID low12), polluted31. */
@@ -1194,22 +1203,20 @@ int rtl_ax_tx_report(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, const struct
 			feedback.status.rates[1].idx = -1;
 			feedback.flags = (!status ? IEEE80211_TX_STAT_ACK : 0) |
 				(rate & BIT(19) ? IEEE80211_TX_CTL_RATE_CTRL_PROBE : 0);
-			local_bh_disable(); rcu_read_lock();
-			feedback_status.sta = ieee80211_find_sta_by_ifaddr(hw, tx->pe.memory + 0xe400 + macid * 8, NULL);
-			if (feedback_status.sta) ieee80211_tx_status_ext(hw, &feedback_status);
-			rcu_read_unlock(); local_bh_enable();
+			/* Resolve before releasing the last NI owner. The completion
+			 * may retire the BSS binding before a power-save notification. */
+			const u8 *self = tx->pe.memory + RTL_AX_TX_PEER_BSS + macid * 8;
+			struct ieee80211_sta *sta = ieee80211_find_sta_by_ifaddr(hw,
+				tx->pe.memory + 0xe400 + macid * 8, self[6] ? self : NULL);
+
+			feedback_status.sta = sta;
+			if (sta) ieee80211_tx_status_ext(hw, &feedback_status);
 			if (!tx->ni_reports) tx->ni_first_report_ns = ktime_get_ns();
 			rtl_ax_tx_pe_complete(tx, id, status);
 			tx->ni_reports++; tx->ni_failed += !!status;
 			wake_up_all(&tx->key_flush_wait);
-			if (meta & BIT(16)) {
-				struct ieee80211_sta *sta;
-				unsigned int macid = (meta >> 8) & 127;
-				local_bh_disable(); rcu_read_lock();
-				sta = ieee80211_find_sta_by_ifaddr(hw, tx->pe.memory + 0xe400 + macid * 8, NULL);
-				if (sta) ni_ps_complete(tx, sta, macid, generation);
-				rcu_read_unlock(); local_bh_enable();
-			}
+			if ((meta & BIT(16)) && sta)
+				ni_ps_complete(tx, sta, macid, generation);
 			continue;
 		}
 
@@ -1285,20 +1292,26 @@ int rtl_ax_tx_report(struct rtl_ax_tx *tx, struct ieee80211_hw *hw, const struct
 			const u8 *peer_addr = (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ?
 				slot.skb->data : ((const struct ieee80211_hdr *)slot.skb->data)->addr1;
 
-			rcu_read_lock();
-			if (slot.macid && slot.macid == cached_macid) {
+			/* A self role (notably MBID1's MACID 127) can reply to
+			 * several different stations in the very same report.
+			 * A roaming peer may also exist on two BSSes in mac80211. */
+			if (slot.macid && slot.macid == cached_macid &&
+			    !memcmp(cached_peer, peer_addr, ETH_ALEN) &&
+			    !memcmp(cached_local, slot.local, ETH_ALEN)) {
 				st.sta = cached_sta;
 			} else {
-				st.sta = ieee80211_find_sta_by_ifaddr(hw, peer_addr, NULL);
+				st.sta = ieee80211_find_sta_by_ifaddr(hw, peer_addr, slot.local);
 				if (slot.macid) {
 					cached_macid = slot.macid;
 					cached_sta = st.sta;
+					memcpy(cached_peer, peer_addr, ETH_ALEN);
+					memcpy(cached_local, slot.local, ETH_ALEN);
 				}
 			}
 			ieee80211_tx_status_ext(hw, &st);
-			rcu_read_unlock();
 		}
 	}
+	rcu_read_unlock();
 	rtl_ax_tx_free_defer_list(&free_list);
 	local_bh_enable();
 	return 0;

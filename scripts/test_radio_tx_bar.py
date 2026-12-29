@@ -101,7 +101,7 @@ struct ieee80211_hdr {u16 frame_control,duration_id;u8 addr1[6],addr2[6],addr3[6
 struct ieee80211_bar {u16 frame_control,duration;u8 ra[6],ta[6];u16 control,start_seq_num;} __attribute__((packed));
 struct ieee80211_tx_rate {int idx;unsigned flags,count;};
 struct key {unsigned flags,hw_key_idx,keyidx,iv_len;u64 tx_pn;};
-struct vif {unsigned type;};
+struct vif {unsigned type;u8 addr[6];};
 struct ieee80211_tx_info {unsigned flags;struct {unsigned flags;struct key *hw_key;struct vif *vif;struct ieee80211_tx_rate rates[1];}control;};
 #define CHECKSUM_PARTIAL 3
 #define skb_tx_timestamp(s) ((void)(s))
@@ -120,7 +120,7 @@ struct ieee80211_sta {void *drv_priv;struct {struct {unsigned ampdu_density;}ht_
 struct ieee80211_tx_control {struct ieee80211_sta *sta;};
 struct scatterlist {u32 dma,len;};
 struct rtl_ax_tx_mapping {struct scatterlist sg[10];unsigned count,dma_count;};
-struct rtl_ax_tx_slot {struct sk_buff *skb;dma_addr_t dma;unsigned bytes,ring,key_index,macid,tid;bool encrypted,pe_sequence,firmware_rate,quota_counted;struct rtl_ax_tx_mapping *mapping;};
+struct rtl_ax_tx_slot {struct sk_buff *skb;u8 local[6];dma_addr_t dma;unsigned bytes,ring,key_index,macid,tid;bool encrypted,pe_sequence,firmware_rate,quota_counted;struct rtl_ax_tx_mapping *mapping;};
 struct rtl_ax_io {void *ctx;void (*write16)(void *,unsigned,unsigned);};
 struct rtl_ax_tx {bool running,dfs_blocked,pe_active,checksum_enabled,queues_stopped;
  bool peer_qos[128],peer_authorized[128],peer_asleep[128],peer_offloaded[128],peer_client[128],peer_preload[128];u32 peer_rates[128];

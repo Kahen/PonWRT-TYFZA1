@@ -22,6 +22,7 @@ code=r'''
 #include <string.h>
 #include <stdlib.h>
 typedef uint8_t u8; typedef uint16_t __le16; typedef uint32_t u32; typedef uint64_t u64;
+#define ETH_ALEN 6
 #define BIT(x) (1U<<(x))
 #include "rx-geometry.h"
 #include "tx-ownership.h"
@@ -50,7 +51,7 @@ struct ieee80211_sta {int unused;};struct ieee80211_hw {int unused;};
 struct list_head {unsigned count;};
 #define LIST_HEAD(name) struct list_head name={0}
 struct ieee80211_tx_status {struct sk_buff *skb;struct ieee80211_tx_info *info;struct ieee80211_sta *sta;struct list_head *free_list;};
-struct rtl_ax_tx_slot {struct sk_buff *skb;unsigned ring,macid;bool pe_sequence,firmware_rate,quota_counted;};
+struct rtl_ax_tx_slot {struct sk_buff *skb;u8 local[6];unsigned ring,macid;bool pe_sequence,firmware_rate,quota_counted;};
 struct rtl_ax_rx_packet {unsigned bytes;u8 *payload;bool pe_completed;};
 /* The EWMA arithmetic is covered by test_radio_mesh_metric; record each
  * update here to compare RPQ dispatch ordering and ownership. */
@@ -64,7 +65,7 @@ struct rtl_ax_tx {struct ewma_rtl_ax_success peer_success[128];int lock,key_flus
  unsigned ni_reports,ni_failed,ni_first_report_ns,ampdu_completed;};
 static unsigned bh,rcu,locks,wakes,unmaps,returns,raws,pe_done,ps_done,scheduled,waiters,lookups,dispatches;
 static unsigned first_dispatch_completed,expected,batch,freed;
-static struct rtl_ax_tx *active;static bool runnable;static struct ieee80211_sta sta;
+static struct rtl_ax_tx *active;static bool runnable;static struct ieee80211_sta sta,clients[4];static unsigned fixture;
 static void local_bh_disable(void){bh++;}
 static void local_bh_enable(void){assert(bh);if(!--bh&&runnable){
  assert(!locks&&!rcu);runnable=false;dispatches++;if(dispatches==1)first_dispatch_completed=active->completed;
@@ -88,7 +89,13 @@ static void ni_route_sleep(struct rtl_ax_tx*t,unsigned id){assert(t==active&&id<
 static void ni_ps_complete(struct rtl_ax_tx*t,struct ieee80211_sta*s,unsigned id,u32 generation){assert(t==active&&s&&id<128&&generation==77&&bh&&rcu);ps_done++;}
 static void rtl_ax_tx_pe_complete(struct rtl_ax_tx*t,unsigned id,unsigned status){assert(t==active&&id==RTL_AX_NI_ID_BASE+127&&status<8);pe_done++;}
 static u64 ktime_get_ns(void){return 1;}
-static struct ieee80211_sta*ieee80211_find_sta_by_ifaddr(struct ieee80211_hw*h,const u8*a,const void*b){assert(h&&a&&!b&&bh&&rcu);lookups++;return &sta;}
+static struct ieee80211_sta*ieee80211_find_sta_by_ifaddr(struct ieee80211_hw*h,const u8*a,const void*b){assert(h&&a&&bh&&rcu);lookups++;
+ if(!a[0] && fixture) assert(b && *(const u8*)b==6);
+ if(fixture && a[0]) {
+  if(fixture==64) return &clients[a[0]];
+  return &clients[b?*(const u8*)b:1];
+ }
+ return &sta;}
 static void ieee80211_wake_queues(struct ieee80211_hw*h){assert(h&&locks);wakes++;runnable=true;}
 static void rtl_ax_tx_unmap(struct rtl_ax_tx*t,struct rtl_ax_tx_slot*s){assert(t==active&&!locks&&bh==1);unsigned id=s->skb->id;assert(!t->pending[id]&&!t->slots[id].skb);unmaps++;}
 static void ieee80211_tx_info_clear_status(struct ieee80211_tx_info*i){memset(&i->status,0,sizeof(i->status));}
@@ -96,6 +103,8 @@ static void ieee80211_tx_status_ext(struct ieee80211_hw*h,struct ieee80211_tx_st
  assert(h&&s->info&&s->sta&&bh&&rcu&&!locks);
  if(s->skb){
   assert(s->free_list&&s->skb->id==returns);
+  if(fixture==64) assert(s->sta==&clients[returns+1] && "shared self MACID mixed different clients");
+  if(fixture==128) assert(s->sta==&clients[returns+1] && "same client selected on wrong BSS");
   s->free_list->count++;returns++;runnable=true;
   raws+=!(s->info->flags&IEEE80211_TX_CTL_HW_80211_ENCAP);
  }
@@ -118,6 +127,7 @@ static struct result run(bool batching,unsigned count,unsigned mode){
  memset(mem,0,sizeof(mem));memset(headers,0,sizeof(headers));memset(skbs,0,sizeof(skbs));
  bh=rcu=locks=wakes=unmaps=returns=raws=pe_done=ps_done=scheduled=waiters=lookups=dispatches=0;
  freed=first_dispatch_completed=0;active=&t;runnable=false;batch=batching;expected=count;
+ fixture=mode&192;
  t.key_flush_wait=mode&1;
  t.occupied=count;t.queues_paused=!!(mode&2);t.running=!(mode&4);
  for(unsigned n=0;n<count;n++){
@@ -126,6 +136,15 @@ static struct result run(bool batching,unsigned count,unsigned mode){
   skbs[n].id=n;
   skbs[n].cb.flags=((mode&32)&&n%2?0:IEEE80211_TX_CTL_HW_80211_ENCAP)|((n%3)?IEEE80211_TX_CTL_AMPDU:0)|((n%5)?0:IEEE80211_TX_CTL_NO_ACK);
   t.slots[n]=(struct rtl_ax_tx_slot){.skb=&skbs[n],.ring=ring,.macid=n%128,.pe_sequence=(n%2)==1};t.pending[n]=true;
+  if(fixture){
+   struct ieee80211_hdr *hdr=(void *)skbs[n].data;
+   hdr->addr1[0]=fixture==64?n+1:1;
+   hdr->addr2[0]=fixture==64?1:n+1;
+   skbs[n].cb.flags=0;
+   t.slots[n].macid=fixture==64?127:n;
+   t.slots[n].pe_sequence=false;
+   memcpy(t.slots[n].local,hdr->addr2,6);
+  }
   put_unaligned_le32(n+1,mem+RTL_AX_WP_TAG_MAP+(ring*RTL_AX_WP_TAG_STRIDE+n)*4);
   t.peer_asleep[n%128]=!!(n%3);__le16 seq=0xabc0+n;memcpy(headers+n*128+22,&seq,2);
   u32 ra=BIT(17);memcpy(mem+0xe200+(n%128)*4,&ra,4);
@@ -133,6 +152,7 @@ static struct result run(bool batching,unsigned count,unsigned mode){
  reports[count]=1|RTL_AX_WP_TAG_INVALID<<16;reports[count+1]=1|7<<8|254<<16;
  reports[count+2]=count?reports[0]:1; // duplicate or empty pending ID
  unsigned member=127,meta=(3<<8)|BIT(16),generation=77,rate=BIT(20)|0x80;
+ if(fixture){mem[RTL_AX_TX_PEER_BSS+3*8]=6;mem[RTL_AX_TX_PEER_BSS+3*8+6]=2;}
  unsigned ni_id=RTL_AX_NI_ID_BASE+member;
  put_unaligned_le32(ni_id+1,mem+RTL_AX_WP_TAG_MAP+1023*4);
  put_unaligned_le32(meta,mem+RTL_AX_NI_OWNERS+member*8+4);
@@ -146,7 +166,7 @@ static struct result run(bool batching,unsigned count,unsigned mode){
   assert(!rtl_ax_tx_report(&t,&hw,&single));
  }
  assert(!bh&&!rcu&&!locks&&t.completed==count&&!t.occupied&&returns==count&&freed==count&&unmaps==count&&pe_done==1&&ps_done==1);
- assert(t.unmatched==3 && waiters==1+count*(mode&1) && raws==((mode&32)?count/2:0));
+ assert(t.unmatched==3 && waiters==1+count*(mode&1) && raws==(fixture?count:(mode&32)?count/2:0));
  assert(dispatches==(batching?!!count:count) && first_dispatch_completed==(batching?count:!!count));
  reports[count+3]=1|ni_id<<16;
  packet.pe_completed=true;packet.bytes=4;packet.payload=(void*)&reports[count+3];
@@ -160,7 +180,10 @@ static struct result run(bool batching,unsigned count,unsigned mode){
  for(unsigned n=0;n<count;n++){r.flags[n]=skbs[n].cb.flags;r.seq[n]=((struct ieee80211_hdr*)skbs[n].data)->seq_ctrl;}
  return r;
 }
-int main(void){unsigned cases=0;for(unsigned n=0;n<=RTL_AX_TX_ENTRIES;n++)for(unsigned mode=0;mode<64;mode++){
+int main(void){
+ run(true,3,64);run(true,2,128);
+ puts("PASS consecutive join replies on self MACID 127 and same peer on two BSS addresses");
+ unsigned cases=0;for(unsigned n=0;n<=RTL_AX_TX_ENTRIES;n++)for(unsigned mode=0;mode<64;mode++){
  struct result a=run(false,n,mode),b=run(true,n,mode);assert(!memcmp(&a,&b,sizeof(a)));cases++;}
  printf("Actual RPQ function: %u individual/batch vectors; ownership/status/NI/PS identical; batch dispatch only after full report PASS\n",cases);}
 '''

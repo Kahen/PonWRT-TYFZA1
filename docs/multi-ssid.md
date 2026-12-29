@@ -57,7 +57,7 @@ logread | grep -E 'hostapd|Failed to add BSS|Resource busy|rtl_ax_ap' | tail -60
 
 ## 实现与回归
 
-原版两颗芯片共用的 add_interface 在已有 AP 时返回 EBUSY，5 GHz 另有限制一个接口的组合。新分支给副 AP 分配独立的 MBID、BSSID CAM 和自身 MACID。端口 0 仍由主 AP 控制。对端建立、聚合更新、速率反馈、信标和延迟回收按所属 AP 分流，失败时保留未确认的角色，避免旧回收命令污染新接口。无线加速的 PE 邮箱仍只保存主 AP 地址。OpenWrt 补丁防止重载时把副 AP 直接重命名为主 AP。
+原版两颗芯片共用的 add_interface 在已有 AP 时返回 EBUSY，5 GHz 另有限制一个接口的组合。新分支给副 AP 分配独立的 MBID、BSSID CAM 和自身 MACID。端口 0 仍由主 AP 控制。对端建立、聚合更新、速率反馈、信标和延迟回收按所属 AP 分流，失败时保留未确认的角色，避免旧回收命令污染新接口。无线加速按客户端登记所属接口和 AP 地址。OpenWrt 补丁防止重载时把副 AP 直接重命名为主 AP。
 
 ```sh
 mkdir -p artifacts logs
