@@ -62,6 +62,7 @@ static int phy_set_speed(void *p, int speed) { (void)p; s3_speed=speed; calls++;
 '''
 test = r'''
 int main(void) {
+    const unsigned int bursts[]={6,6,8,11};
     const int speeds[] = {10,100,1000,2500};
     /* The vendor port4 PCS contract keeps GMII even at 10/100 Mbps. */
     const int interface_mode[5][4] = {{1,1,0,0},{1,1,0,0},{1,1,0,0},{1,1,0,0},{0,0,0,0}};
@@ -84,9 +85,9 @@ int main(void) {
         struct rtl_lan_dq_status *dq=&shared.lan_dq[port];
         if (!shared.qm_rx) assert(!dq->attempts);
         if(shared.qm_rx) {
-            assert(dq->attempts && !dq->rc && dq->mbps==(unsigned int)speeds[i] && dq->burst==6);
+            assert(dq->attempts && !dq->rc && dq->mbps==(unsigned int)speeds[i] && dq->burst==bursts[i]);
             assert(regs[0x9310/4]==(0xc0000000U | (8+port)));
-            assert(regs[0x9318/4]==((6U<<26) | ((unsigned int)speeds[i]<<10)));
+            assert(regs[0x9318/4]==((bursts[i]<<26) | ((unsigned int)speeds[i]<<10)));
         }
         shaper_accesses=0;
         unsigned int attempts=dq->attempts;

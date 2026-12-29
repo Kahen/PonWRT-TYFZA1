@@ -91,6 +91,15 @@ static inline unsigned int rtl_qm_lan_dq_burst(unsigned int speed_mbps, unsigned
 	unsigned int burst = (frame_bytes + 255) / 256;
 	unsigned int min_burst = (speed_mbps + 511) / 512;
 
+	/* The larger of one frame and one refill leaves at most ten
+	 * bytes of credit above a full 1526-byte frame on fast links.
+	 * Allow both to coexist: a refill crossing the send threshold
+	 * must not discard the residual credit for the following packet.
+	 * Keep the negotiated rate, low-speed policy and PON DQs intact.
+	 */
+	if (speed_mbps >= 1000)
+		return burst + min_burst;
+
 	return burst < min_burst ? min_burst : burst;
 }
 

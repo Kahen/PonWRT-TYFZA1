@@ -61,6 +61,42 @@ static void claim_pool(unsigned char *used, unsigned int first, unsigned int cou
 		assert(!used[bid]++);
 }
 
+/* Deterministic credit model only. Actual refill cadence and wire
+ * accounting require hardware measurement. Start without credit. */
+static unsigned int served(unsigned int budget, unsigned int refill, unsigned int bytes)
+{
+	unsigned int credit = 0, packets = 0;
+
+	for (unsigned int tick = 0; tick < 4096; tick++) {
+		credit += refill;
+		if (credit > budget)
+			credit = budget;
+		while (credit >= bytes) {
+			credit -= bytes;
+			packets++;
+		}
+	}
+	return packets;
+}
+
+static void check_credit(void)
+{
+	for (unsigned int speed = 1000; speed <= 2500; speed += 1500) {
+		unsigned int budget = rtl_qm_lan_dq_burst(speed, 1526) * 256;
+		unsigned int refill = (speed + 511) / 512 * 256;
+
+		/* Sweep packet sizes and token quanta up to the configured
+		 * minimum burst. No fixed assumption about the refill clock. */
+		for (unsigned int bytes = 64; bytes <= 1526; bytes += 17)
+			for (unsigned int q = 1; q <= refill; q += 37)
+				assert(served(budget, q, bytes) == (4096 * q) / bytes);
+		assert(budget >= 1526 + refill && budget < 2 * 1526);
+		assert(served(1536, speed / 2, 1518) < served(budget, speed / 2, 1518));
+		assert(served(budget, refill, 1526) == 4096 * refill / 1526);
+	}
+	puts("LAN DQ credit model: residual retained, no change in the refill rate");
+}
+
 int main(void)
 {
 	struct model m = {};
@@ -114,11 +150,13 @@ int main(void)
 		for (unsigned int q = port * 8; q < port * 8 + 8; q++) assert(m.voq_profile[q] == 3);
 	}
 	assert(m.calls == 190);
+	check_credit();
+	const unsigned int bursts[] = {6, 6, 8, 11};
 	const unsigned int speeds[] = {10, 100, 1000, 2500};
 	for (unsigned int speed = 0; speed < sizeof(speeds) / sizeof(speeds[0]); speed++) {
 		write_reg(&m, 0x9314, 0x3ffffe00);
 		assert(!rtl_qm_lan_dq_rate(&io, 3, speeds[speed], 1526));
-		assert(m.shaper_index == 11 && read_reg(&m, 0x9318) == ((6U << 26) | (speeds[speed] << 10)));
+		assert(m.shaper_index == 11 && read_reg(&m, 0x9318) == ((bursts[speed] << 26) | (speeds[speed] << 10)));
 		assert(read_reg(&m, 0x9314) == 0x3ffffe80);
 	}
 	for (unsigned int failure = 1; failure <= 2; failure++) {
