@@ -2,7 +2,7 @@ name: Build TYFZA1 firmware
 
 on:
   push:
-    branches: ['codex/tyfza1-pppoe-fullcone', 'codex/tyfza1-rc3-multi-ssid', 'codex/tyfza1-rc3-wifi2']
+    branches: ['codex/tyfza1-pppoe-fullcone', 'codex/tyfza1-rc3-multi-ssid', 'codex/tyfza1-rc3-wifi2', 'codex/tyfza1-wifi2-connect']
     tags: ['v*']
   workflow_dispatch:
     inputs:

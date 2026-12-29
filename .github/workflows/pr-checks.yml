@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, 'codex/tyfza1-rc3-wifi2']
+    branches: [main, 'codex/tyfza1-rc3-wifi2', 'codex/tyfza1-wifi2-connect']
 
 permissions:
   contents: read
