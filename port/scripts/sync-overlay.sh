@@ -25,6 +25,7 @@ sed -i 's/^PKG_RELEASE:=[23]$/PKG_RELEASE:=4/' "$TREE/package/network/config/fir
 mkdir -p "$TREE/target/linux/rtl9617c"
 rsync -a --delete "$PORT/overlay/target/linux/rtl9617c/" "$TREE/target/linux/rtl9617c/"
 install -D -m 0755 "$PORT/../tools/wifi/attempt.sh" "$TREE/target/linux/rtl9617c/base-files/usr/sbin/tyfza1-wifi-attempt"
+install -D -m 0755 "$PORT/../tools/wired/collect.sh" "$TREE/target/linux/rtl9617c/base-files/usr/sbin/tyfza1-wired-sample"
 mkdir -p "$TREE/package/luci-app-tyfza1-pon"
 rsync -a --delete "$PORT/packages/luci-app-tyfza1-pon/" "$TREE/package/luci-app-tyfza1-pon/"
 mkdir -p "$TREE/package/tyfza1-pon-control"

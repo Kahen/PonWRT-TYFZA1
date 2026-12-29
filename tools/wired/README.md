@@ -98,3 +98,15 @@ CSV 输出仅保留预定义标签和数值。地址、端口、MAC、原始五�
 开发复测可在装有 BusyBox 和 Python 3 的 Linux 电脑上运行 `python3 -B test_collect.py -v`。只使用合成文件，不能在实机设置 `MOCK_SNAPSHOTS`。测试包括 NAT、51 条连接仅 3 个下行槽、漫游、计数回退、缺失字段、时间控制和脱敏。离线 ARM64 验证使用实际内核及根文件系统中的程序，虚拟接口不具备 RTL9617C 硬件。
 
 参考实现为 [驱动提交 cad858f](https://github.com/Kahen/PonWRT-TYFZA1/tree/cad858f12c10fa0c3ba7325fa8058143c17c334b/port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/ethernet/realtek) 与 [NI MIB 寄存器含义](https://github.com/jameywine/GPL-for-GP3000/blob/5090fbcb6ba743dd7b1314811ef557bad0460147/bootloader/u-boot-2022.10/board/realtek_10G_PON/common/ne/taurus/aal_ni_l2.c#L197-L263)。
+
+## RC4 有线候选版
+
+固件已内置 `tyfza1-wired-sample`，与上面的 collect.sh 参数相同。在核对过主机指纹的电脑上可直接用以下方式采集，示例地址需换成本轮实际客户端和服务器。
+
+```sh
+ssh -T -o StrictHostKeyChecking=yes my-tyfza1 tyfza1-wired-sample 192.0.2.11 5201 40 down 203.0.113.5 > lan3-down.csv
+```
+
+旧的 LAN 出队整形器在 1G 和 2.5G 都给出 6 个 256 字节单位，按双 VLAN 最大帧 1526 字节计算只余 10 字节。在分批补充额度的模型中，如果余额加上下一批时超过上限，超过部分会丢失。此版将一个最大帧和原有的最小补充额度相加。期望 `burst_256b` 在 1G 为 8，在 2.5G 为 11，在 10/100M 仍为 6。保留协商速率、各口映射、PON 队列和 FE 准入规则。该参数按物理出口生效，所有走该 LAN DQ 的流量均受影响。
+
+模型覆盖不同帧长和补充粒度。真实芯片的补充周期、计费口径及实际改善尚待测量。在同一端口上与 RC3 比较吞吐和带载延迟。如出现掉包增加、延迟恶化或其他回归，应在获准的维护窗口回退至已备份的原版。
